@@ -1,11 +1,14 @@
 from typing import Annotated
 
 from fastapi import Depends, FastAPI
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import Response
 
 from app.auth.router import get_current_user, router as auth_router
+from app.auth.oidc import router as oidc_router
 from app.drivers.base import Device, DeviceDriver
 from app.drivers.simulator import SimulatedDriver
 from app.models import User
@@ -13,6 +16,12 @@ from app.models import User
 app = FastAPI(title="Powerdeck", version="0.1.0")
 simulator: DeviceDriver = SimulatedDriver()
 app.include_router(auth_router)
+app.include_router(oidc_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request: Request, _exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"detail": "Invalid request"})
 
 
 @app.middleware("http")

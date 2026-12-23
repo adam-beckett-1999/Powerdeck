@@ -58,6 +58,7 @@ class UserResponse(BaseModel):
     id: int
     username: str
     role: str
+    has_password: bool
 
 
 class UserListResponse(UserResponse):
@@ -112,7 +113,7 @@ def get_current_user(
     db: Annotated[Session, Depends(get_db)],
 ) -> User:
     raw_token = request.cookies.get(SESSION_COOKIE)
-    if not raw_token:
+    if not raw_token or not raw_token.isascii():
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
 
     session = db.get(AuthSession, hash_session_token(raw_token))
@@ -140,7 +141,7 @@ def _make_auth_response(user: User, response: Response) -> AuthResponse:
     _set_csrf_cookie(response, csrf_token)
     response.headers["Cache-Control"] = "no-store"
     return AuthResponse(
-        user=UserResponse(id=user.id, username=user.username, role=user.role),
+        user=UserResponse(id=user.id, username=user.username, role=user.role, has_password=user.password_hash is not None),
         csrf_token=csrf_token,
     )
 
@@ -170,9 +171,9 @@ def login(
 
     username = payload.username.strip().lower()
     user = db.scalar(select(User).where(User.username == username))
-    password_hash = user.password_hash if user else DUMMY_PASSWORD_HASH
+    password_hash = user.password_hash if user and user.password_hash else DUMMY_PASSWORD_HASH
     password_matches = verify_password(payload.password, password_hash)
-    if user is None or not user.is_active or not password_matches:
+    if user is None or not user.is_active or not user.password_hash or not password_matches:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
 
     login_limiter.clear(client_key)
@@ -194,7 +195,7 @@ def login(
 
 @router.get("/me", response_model=UserResponse)
 def current_user(user: Annotated[User, Depends(get_current_user)]) -> UserResponse:
-    return UserResponse(id=user.id, username=user.username, role=user.role)
+    return UserResponse(id=user.id, username=user.username, role=user.role, has_password=user.password_hash is not None)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_csrf)])
@@ -203,7 +204,7 @@ def logout(
     db: Annotated[Session, Depends(get_db)],
 ) -> Response:
     raw_token = request.cookies.get(SESSION_COOKIE)
-    if raw_token:
+    if raw_token and raw_token.isascii():
         session = db.get(AuthSession, hash_session_token(raw_token))
         if session is not None:
             db.delete(session)
@@ -225,7 +226,7 @@ def change_password(
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> AuthResponse:
-    if not verify_password(payload.current_password, user.password_hash):
+    if not user.password_hash or not verify_password(payload.current_password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Current password is incorrect",
@@ -264,7 +265,7 @@ def list_users(
 ) -> list[UserListResponse]:
     users = db.scalars(select(User).order_by(User.username)).all()
     return [
-        UserListResponse(id=user.id, username=user.username, role=user.role, is_active=user.is_active)
+        UserListResponse(id=user.id, username=user.username, role=user.role, is_active=user.is_active, has_password=user.password_hash is not None)
         for user in users
     ]
 
@@ -293,4 +294,4 @@ def create_user(
         db.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already exists") from None
     db.refresh(user)
-    return UserResponse(id=user.id, username=user.username, role=user.role)
+    return UserResponse(id=user.id, username=user.username, role=user.role, has_password=True)

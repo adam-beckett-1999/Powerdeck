@@ -82,11 +82,22 @@ def test_login_requires_csrf_and_hides_invalid_credentials(client):
     assert response.json()["detail"] == "Invalid username or password"
 
 
+def test_invalid_password_input_is_not_reflected(client):
+    oversized_password = "x" * 129
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": oversized_password},
+        headers={"X-CSRF-Token": csrf(client)},
+    )
+    assert response.status_code == 422
+    assert oversized_password not in response.text
+
+
 def test_login_issues_opaque_session_and_protects_inventory(client):
     user_id = create_account()
     response = login(client)
     assert response.status_code == 200
-    assert response.json()["user"] == {"id": user_id, "username": "admin", "role": "admin"}
+    assert response.json()["user"] == {"id": user_id, "username": "admin", "role": "admin", "has_password": True}
     cookie = response.headers["set-cookie"].lower()
     assert "httponly" in cookie
     assert "samesite=strict" in cookie

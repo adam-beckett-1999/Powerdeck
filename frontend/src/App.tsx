@@ -2,9 +2,10 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { filterDevices, type Device } from './devices'
 import './App.css'
 
-type User = { id: number; username: string; role: 'admin' | 'viewer' }
+type User = { id: number; username: string; role: 'admin' | 'viewer'; has_password: boolean }
 type LocalUser = User & { is_active: boolean }
 type AuthStatus = 'loading' | 'ready' | 'unauthenticated' | 'error'
+type OidcStatus = { enabled: boolean; linked: boolean }
 
 async function loadDevices(signal?: AbortSignal): Promise<Device[]> {
   const response = await fetch('/api/simulator/devices', { signal })
@@ -17,6 +18,9 @@ function App() {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [authStatus, setAuthStatus] = useState<AuthStatus>('loading')
   const [authError, setAuthError] = useState('')
+  const [oidc, setOidc] = useState<OidcStatus>({ enabled: false, linked: false })
+  const [oidcError, setOidcError] = useState('')
+  const [settings, setSettings] = useState(window.location.hash.startsWith('#settings'))
   const [csrfToken, setCsrfToken] = useState('')
   const [user, setUser] = useState<User | null>(null)
   const [users, setUsers] = useState<LocalUser[]>([])
@@ -40,6 +44,14 @@ function App() {
   }
 
   useEffect(() => {
+    function onHashChange() {
+      setSettings(window.location.hash.startsWith('#settings'))
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
+  useEffect(() => {
     const controller = new AbortController()
     async function initialize() {
       try {
@@ -47,6 +59,9 @@ function App() {
         if (!csrfResponse.ok) throw new Error('Unable to initialize authentication')
         const csrf = (await csrfResponse.json()) as { csrf_token: string }
         setCsrfToken(csrf.csrf_token)
+        const oidcResponse = await fetch('/api/auth/oidc/status', { signal: controller.signal })
+        if (oidcResponse.ok) setOidc((await oidcResponse.json()) as OidcStatus)
+        else setOidcError('OIDC is unavailable. Local sign-in remains available.')
 
         const meResponse = await fetch('/api/auth/me', { signal: controller.signal })
         if (meResponse.status === 401) {
@@ -98,6 +113,9 @@ function App() {
       const result = (await response.json()) as { user: User; csrf_token: string }
       setCsrfToken(result.csrf_token)
       setUser(result.user)
+      const oidcResponse = await fetch('/api/auth/oidc/status')
+      if (oidcResponse.ok) setOidc((await oidcResponse.json()) as OidcStatus)
+      else setOidcError('OIDC is unavailable. Check the provider configuration.')
       setPassword('')
       setAuthStatus('ready')
       setStatus('loading')
@@ -189,6 +207,35 @@ function App() {
     }
   }
 
+  async function startOidc(link: boolean) {
+    setOidcError('')
+    try {
+      const response = await fetch(`/api/auth/oidc/start${link ? '?link=true' : ''}`, {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrfToken },
+      })
+      if (!response.ok) throw new Error('Unable to start OIDC authentication')
+      const result = (await response.json()) as { authorization_url: string }
+      window.location.assign(result.authorization_url)
+    } catch {
+      setOidcError('Unable to start OIDC authentication. Check the provider configuration.')
+    }
+  }
+
+  async function unlinkOidc() {
+    setOidcError('')
+    try {
+      const response = await fetch('/api/auth/oidc/link', {
+        method: 'DELETE',
+        headers: { 'X-CSRF-Token': csrfToken },
+      })
+      if (!response.ok) throw new Error('Unable to disconnect identity')
+      setOidc({ ...oidc, linked: false })
+    } catch {
+      setOidcError('Unable to disconnect the identity. Check your sign-in methods.')
+    }
+  }
+
   const filtered = filterDevices(devices, query)
 
   if (authStatus === 'loading') {
@@ -223,6 +270,8 @@ function App() {
               maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} />
             <button type="submit">Sign in</button>
           </form>
+          {oidc.enabled && <button type="button" onClick={() => void startOidc(false)}>Sign in with OIDC</button>}
+          {oidcError && <p className="form-error" role="alert">{oidcError}</p>}
           {authError && <p className="form-error" role="alert">{authError}</p>}
           <p className="setup-help">Create the first administrator with <code>python -m app.auth.cli create-admin</code> from the backend directory.</p>
         </section>
@@ -238,10 +287,9 @@ function App() {
           {collapsed ? 'Show navigation' : 'Hide navigation'}
         </button>
         {!collapsed && <nav aria-label="Main navigation">
-          <a className="nav-active" href="#overview">Overview</a>
+          <a className={!settings ? 'nav-active' : ''} href="#overview">Overview</a>
           <a href="#inventory">Simulated inventory</a>
-          <a href="#security">Account security</a>
-          {user.role === 'admin' && <a href="#accounts">Local accounts</a>}
+          <a className={settings ? 'nav-active' : ''} href="#settings">Settings</a>
           <span>UPS &amp; PDU management <small>Planned</small></span>
           <span>Alarms &amp; events <small>Planned</small></span>
         </nav>}
@@ -249,13 +297,14 @@ function App() {
       </aside>
       <main id="overview">
         <header className="topbar">
-          <span>Powerdeck / Overview · {user.username} ({user.role})</span>
+          <span>Powerdeck / {settings ? 'Settings' : 'Overview'} · {user.username} ({user.role})</span>
           <div className="topbar-actions">
             <button onClick={() => setDark(!dark)}>{dark ? 'Light theme' : 'Dark theme'}</button>
             <button onClick={() => void handleLogout()}>Sign out</button>
           </div>
         </header>
         <div className="content">
+          {!settings && <>
           <div className="heading">
             <div><p className="eyebrow">DEVELOPMENT ENVIRONMENT</p><h1>Fleet overview</h1><p>Explore the application foundation with example devices.</p></div>
             <span className="badge">Simulation only</span>
@@ -278,7 +327,11 @@ function App() {
                 <tbody>{filtered.map((device) => <tr key={device.id}><td>{device.name}</td><td>{device.kind.toUpperCase()}</td><td>{device.manufacturer}</td><td>{device.model}</td><td><span className="source">Simulated</span></td></tr>)}</tbody>
               </table></div>)}
           </section>
-          <section className="panel account-panel" id="security">
+          </>}
+          {settings && <>
+          <div className="heading"><div><p className="eyebrow">POWERDECK</p><h1>Settings</h1><p>Manage your account and sign-in methods.</p></div></div>
+          {authError && <p className="form-error" role="alert">{authError}</p>}
+          {user.has_password && <section className="panel account-panel" id="security">
             <div className="panel-heading"><div><h2>Account security</h2><p>Changing your password signs out other active sessions.</p></div></div>
             <form className="account-form" onSubmit={handlePasswordChange}>
               <label>Current password <input type="password" required maxLength={128}
@@ -291,6 +344,18 @@ function App() {
             </form>
             {passwordError && <p className={passwordError.startsWith('Password updated') ? 'message' : 'form-error'}
               role="status">{passwordError}</p>}
+          </section>}
+          <section className="panel account-panel">
+            <div className="panel-heading"><div><h2>OIDC sign-in</h2>
+              <p>{!oidc.enabled ? 'No identity provider is configured.' : oidc.linked ? 'An identity is connected to this account.' : 'Connect an identity to sign in to this account.'}</p>
+            </div></div>
+            {oidc.enabled && <div className="account-form">
+              {oidc.linked
+                ? <button type="button" disabled={!user.has_password} onClick={() => void unlinkOidc()}>Disconnect identity</button>
+                : <button type="button" onClick={() => void startOidc(true)}>Connect identity</button>}
+              {oidc.linked && !user.has_password && <p>This is your only sign-in method and cannot be disconnected.</p>}
+            </div>}
+            {oidcError && <p className="form-error" role="alert">{oidcError}</p>}
           </section>
           {user.role === 'admin' && <section className="panel account-panel" id="accounts">
             <div className="panel-heading"><div><h2>Local accounts</h2><p>Administrators can provision viewer accounts. New accounts cannot administer users.</p></div></div>
@@ -306,6 +371,7 @@ function App() {
               <tbody>{users.map((account) => <tr key={account.id}><td>{account.username}</td><td>{account.role}</td><td>{account.is_active ? 'Active' : 'Disabled'}</td></tr>)}</tbody>
             </table></div>
           </section>}
+          </>}
         </div>
       </main>
     </div>
