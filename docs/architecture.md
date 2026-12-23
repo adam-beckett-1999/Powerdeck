@@ -2,14 +2,16 @@
 
 ## Current milestone
 
-The React/Vite development UI calls the FastAPI REST API through a same-origin development proxy. FastAPI exposes health and simulated inventory endpoints. The manufacturer-independent driver protocol and its simulator are separate from HTTP routing. PostgreSQL and Alembic establish a persistence foundation; the initial inventory table is not yet connected to the simulated API. PostgreSQL is not required for the health or simulator endpoints.
+The React/Vite development UI calls the FastAPI REST API through a same-origin development proxy. FastAPI exposes health, local authentication, account administration, and simulated inventory endpoints. The manufacturer-independent driver protocol and its simulator are separate from HTTP routing. PostgreSQL and Alembic persist local users and opaque server-side sessions; the initial inventory table is not yet connected to the simulated API. SQLite is the local backend default when PostgreSQL settings are absent.
 
-Compose binds the UI and API to localhost; PostgreSQL is only reachable on the Compose network. This is a development setup, not an authentication or production security boundary. The API has no login or authorisation and must not be exposed to untrusted clients.
+Passwords are stored as salted scrypt hashes. Session tokens are random, stored only as hashes, and delivered in HttpOnly, SameSite=Strict cookies. Mutating authentication operations require a double-submit CSRF token. Sessions expire after 12 hours; login attempts are rate limited per client address in-process. The Compose development setup disables Secure cookies for localhost HTTP; deployments must use HTTPS and retain Secure cookies. The in-process login limit is not a substitute for reverse-proxy rate limiting in a multi-worker deployment.
+
+Compose binds the UI and API to localhost; PostgreSQL is only reachable on the Compose network. The first administrator is provisioned through `python -m app.auth.cli create-admin`; public registration is disabled. Authenticated administrators can provision viewer accounts, and users can change their passwords to revoke their other sessions. This remains a development foundation, not a production security boundary, and must not be exposed to untrusted clients.
 
 ## Intended direction
 
 Application services will coordinate drivers, persistence, and authorisation independently of API endpoints. Asynchronous workers will poll devices with configurable intervals, timeouts, and safe retry policies; WebSockets will provide live updates. Profiles may describe verified device identities and OIDs in YAML, while each driver reports detected capabilities. APC implementation will use the PowerNet MIB and must verify actual NMC/model support; other manufacturers can implement the same interface.
 
-Local accounts and OIDC, secure session management, role-based access, encryption of device credentials with externally managed keys, and secret-safe logs are prerequisites for real device management. Discovery must never perform writes. Control operations require explicit authorisation and confirmation, an audit trail, and state verification; ambiguous outcomes must be checked before any retry. The simulator contains no device secrets and cannot control equipment.
+OIDC, account recovery and lifecycle management, encryption of device credentials with externally managed keys, and secret-safe logs remain prerequisites for real device management. Discovery must never perform writes. Control operations require explicit authorisation and confirmation, an audit trail, and state verification; ambiguous outcomes must be checked before any retry. The simulator contains no device secrets and cannot control equipment.
 
 Historical metrics, alarms, configuration backups, notifications, Prometheus, and firmware workflows are future work. Migrations should accompany model changes; data retention and production deployment require explicit design.
