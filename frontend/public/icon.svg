@@ -1,8 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#0F172A"/>
-  <g fill="none" stroke="#3B82F6" stroke-width="36" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M122 218h180M122 316h180M122 414h180M122 218V414c0 66 28 66 62 66M122 218V120c0-34 28-62 62-62h170"/>
-  </g>
-  <g fill="#22C55E"><circle cx="158" cy="145" r="18"/><circle cx="158" cy="268" r="18"/><circle cx="158" cy="390" r="18"/></g>
-  <path d="M326 94 180 382h142l-64 130 226-286H330z" fill="#06B6D4"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="150" viewBox="0 0 160 150"><defs><linearGradient id="blue" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#1683F5"/><stop offset="1" stop-color="#67E8F9"/></linearGradient></defs><g fill="none" stroke="#258BFA" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"><path d="M100 20H30Q14 20 14 36V108Q14 124 30 124H87"/><path d="M14 55H77M14 90H66"/></g><g fill="#22C55E"><circle cx="39" cy="38" r="5"/><circle cx="39" cy="72" r="5"/><circle cx="39" cy="107" r="5"/></g><path fill="url(#blue)" d="M130 5 68 79H95L77 143 145 57H115Z"/></svg>

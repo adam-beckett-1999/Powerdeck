@@ -1,13 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320">
-  <rect width="1280" height="320" fill="#0F172A"/>
-  <g transform="translate(78 62) scale(.39)">
-    <g fill="none" stroke="#3B82F6" stroke-width="36" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M122 218h180M122 316h180M122 414h180M122 218V414c0 66 28 66 62 66M122 218V120c0-34 28-62 62-62h170"/>
-    </g>
-    <g fill="#22C55E"><circle cx="158" cy="145" r="18"/><circle cx="158" cy="268" r="18"/><circle cx="158" cy="390" r="18"/></g>
-    <path d="M326 94 180 382h142l-64 130 226-286H330z" fill="#06B6D4"/>
-  </g>
-  <text x="280" y="150" fill="#F8FAFC" font-family="Inter,Arial,sans-serif" font-size="86" font-weight="700">RackFuse</text>
-  <text x="283" y="205" fill="#94A3B8" font-family="Inter,Arial,sans-serif" font-size="34">Infrastructure power management.</text>
-  <text x="283" y="252" fill="#06B6D4" font-family="Inter,Arial,sans-serif" font-size="25">Self-hosted UPS and rack PDU management</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320"><defs><linearGradient id="blue" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#1683F5"/><stop offset="1" stop-color="#67E8F9"/></linearGradient></defs><rect width="1280" height="320" fill="#0F172A"/><g transform="translate(80 70.0) scale(1.2)"><g fill="none" stroke="#258BFA" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"><path d="M100 20H30Q14 20 14 36V108Q14 124 30 124H87"/><path d="M14 55H77M14 90H66"/></g><g fill="#22C55E"><circle cx="39" cy="38" r="5"/><circle cx="39" cy="72" r="5"/><circle cx="39" cy="107" r="5"/></g><path fill="url(#blue)" d="M130 5 68 79H95L77 143 145 57H115Z"/></g><text x="300" y="155.0" font-family="Inter,Arial,sans-serif" font-weight="700" font-size="96" fill="#F8FAFC">RackFuse</text><text x="305" y="215.0" font-family="Inter,Arial,sans-serif" font-size="30" fill="#94A3B8">Infrastructure power management</text><text x="305" y="260.0" font-family="Inter,Arial,sans-serif" font-size="22" fill="#67E8F9">Self-hosted UPS and rack PDU management</text></svg>
