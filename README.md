@@ -10,17 +10,17 @@ This is an early Phase 1 foundation, **not production-ready**. The interface and
 
 ## Development setup
 
-Requirements: Docker with Compose. Copy `.env.example` to `.env` and set a unique, nonempty `POSTGRES_PASSWORD` locally. Never commit `.env`. Then run:
+Requirements: Docker with Compose. Copy `.env.example` to `.env` if you need optional settings; never commit `.env`. Then run:
 
 ```sh
 docker compose up --build
 ```
 
-Open http://localhost:5173. The development API is at http://localhost:8000, with OpenAPI documentation at http://localhost:8000/docs. Both ports bind to localhost. The backend applies Alembic migrations before starting. PostgreSQL data persists in the `postgres_data` volume; `docker compose down -v` deletes it. PostgreSQL initialises its user, database, and password only when that volume is first created. Changing those values in `.env` does not update an existing database; change them in PostgreSQL as well, or remove the volume if its data is disposable.
+Open http://localhost:5173. The development API is at http://localhost:8000, with OpenAPI documentation at http://localhost:8000/docs. Both ports bind to localhost. The backend applies Alembic migrations before starting. SQLite data persists in the `sqlite_data` volume; `docker compose down -v` deletes it. Protect database files and backups, which include account and session data. Use SQLite's backup API or stop the backend before copying the database. SQLite is intended for a single backend instance; concurrent writes are serialized.
 
 Before the first sign-in, create the initial administrator with `docker compose exec backend python -m app.auth.cli create-admin`.
 
-For local development without Docker, use Python 3.12+ and Node.js 24. Without PostgreSQL configuration, the backend uses a local SQLite database at `backend/rackfuse.db`:
+For local development without Docker, use Python 3.12+ and Node.js 24. The backend uses a local SQLite database at `backend/rackfuse.db`, or a SQLite `DATABASE_URL` if set. Remove any exported `POSTGRES_*` settings first; they cause startup to fail rather than silently create an empty database.
 
 ```sh
 python -m venv .venv
@@ -34,7 +34,22 @@ SESSION_COOKIE_SECURE=false uvicorn app.main:app --reload --no-access-log --no-p
 
 The CLI prompts for a username and password without echoing the password. Passwords must be at least 12 characters. Authenticated administrators can create viewer accounts and reset existing local viewer passwords in the UI; resets revoke all sessions for that account. Communicate the new password securely and have the user change it after signing in; a change is not enforced automatically. Administrators must use their own password change form, and resets cannot add a password to an OIDC-only account. Users can change their own password, which revokes their other sessions. Public registration is disabled. Local non-HTTPS development must set `SESSION_COOKIE_SECURE=false` in the backend environment. The default is `true`. Docker Compose defaults to disabling Secure cookies because the development UI uses localhost HTTP.
 
-In another terminal, run `cd frontend && npm ci && npm run dev`. The Vite server proxies `/api` to `http://localhost:8000`. To use PostgreSQL locally, set `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` before running the migration commands.
+In another terminal, run `cd frontend && npm ci && npm run dev`. The Vite server proxies `/api` to `http://localhost:8000`.
+
+## Migrating an existing Compose installation from PostgreSQL
+
+**Do not start the new backend before migrating:** it would initialize a new, empty SQLite database and the migration refuses to overwrite it. Back up the existing PostgreSQL volume and retain the original `.env`, including its PostgreSQL credentials and any `OIDC_ENCRYPTION_KEY`. Stop all application instances and other writers. The source must already be at this version's latest Alembic revision; upgrade it using the previous version first if necessary. The migration does not support a custom PostgreSQL schema or external PostgreSQL instance.
+
+Find the actual existing volume name with `docker volume ls`; it normally ends in `_postgres_data`. With the same Compose project name as the old installation, set `RACKFUSE_POSTGRES_VOLUME` to that exact name in the shell, then run:
+
+```sh
+docker compose stop backend frontend
+docker compose -f compose.yaml -f compose.migrate.yaml run --build --rm migration
+docker compose -f compose.yaml -f compose.migrate.yaml stop db
+docker compose up --build
+```
+
+The migration image alone installs the PostgreSQL driver. It reads a consistent snapshot, checks the schema and row counts, and creates the SQLite database only if the destination does not already exist. It leaves the old PostgreSQL volume intact; verify accounts, settings and sign-in before retiring the backup. If the migration fails, correct the reported problem before retrying. Do not remove an existing SQLite database unless its data has been backed up and you explicitly intend to replace it. The OIDC encryption key must remain unchanged.
 
 ## Reverse proxy (development only)
 
@@ -70,7 +85,7 @@ Authorization codes appear in the callback URL. The development server disables 
 docker compose config --quiet
 ```
 
-`docker compose config --quiet` requires the same environment variables as startup. Avoid printing the resolved Compose configuration because it contains secrets. Tests do not require hardware or PostgreSQL.
+Avoid printing resolved Compose configuration when it contains secrets. Tests do not require hardware or PostgreSQL.
 
 ## Design and plans
 

@@ -1,13 +1,14 @@
 import pytest
 from fastapi.testclient import TestClient
 from fastapi import FastAPI, Request
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.auth.limiter import LoginRateLimiter
 from app.auth.security import hash_password, hash_session_token, verify_password
-from app.database import Base, get_database_url, get_db
+from app.database import Base, _create_engine, get_database_url, get_db
 from app.main import app
 from app.models import AuthSession, User
 from app.proxy import ForwardedHeadersMiddleware, parse_trusted_proxies
@@ -368,9 +369,30 @@ def test_password_hash_is_salted_and_malformed_parameters_are_rejected():
     assert not verify_password("correct horse battery", "scrypt$999999999$8$1$x$y")
 
 
-def test_partial_postgres_configuration_does_not_silently_use_sqlite(monkeypatch):
+def test_postgres_configuration_does_not_silently_use_sqlite(monkeypatch):
     for key in ("DATABASE_URL", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("POSTGRES_HOST", "db")
-    with pytest.raises(RuntimeError, match="Missing database configuration"):
+    with pytest.raises(RuntimeError, match="migrate to SQLite"):
         get_database_url()
+
+
+def test_non_sqlite_database_url_is_rejected(monkeypatch):
+    for key in ("POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/rackfuse")
+    with pytest.raises(RuntimeError, match="must use SQLite"):
+        get_database_url()
+
+
+def test_sqlite_engine_enforces_foreign_keys(monkeypatch, tmp_path):
+    for key in ("POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}")
+    engine = _create_engine()
+    Base.metadata.create_all(engine)
+    with pytest.raises(IntegrityError), engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO oidc_identities (issuer, subject, user_id) VALUES ('issuer', 'subject', 999)"
+        ))
+    engine.dispose()
