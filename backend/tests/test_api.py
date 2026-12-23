@@ -1,18 +1,231 @@
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
+from app.auth.limiter import LoginRateLimiter
+from app.auth.security import hash_password, hash_session_token, verify_password
+from app.database import Base, get_database_url, get_db
 from app.main import app
+from app.models import AuthSession, User
 
-client = TestClient(app)
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    test_session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    app.state.test_session = test_session
+
+    def override_get_db():
+        with test_session() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+    Base.metadata.drop_all(engine)
+    engine.dispose()
 
 
-def test_health():
+def create_account(role="admin", username="admin"):
+    with app.state.test_session() as db:
+        user = User(username=username, password_hash=hash_password("correct horse battery"), role=role)
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+        return user.id
+
+
+def csrf(client):
+    response = client.get("/api/auth/csrf")
+    assert response.status_code == 200
+    return response.json()["csrf_token"]
+
+
+def login(client, username="admin", password="correct horse battery"):
+    token = csrf(client)
+    return client.post(
+        "/api/auth/login",
+        json={"username": username, "password": password},
+        headers={"X-CSRF-Token": token},
+    )
+
+
+def test_health_is_public(client):
     assert client.get("/api/health").json() == {"status": "ok"}
 
 
-def test_simulated_inventory_is_read_only_and_labelled():
+def test_simulated_inventory_requires_authentication(client):
     response = client.get("/api/simulator/devices")
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_login_requires_csrf_and_hides_invalid_credentials(client):
+    csrf(client)
+    assert client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "wrong password"},
+        headers={"X-CSRF-Token": "incorrect"},
+    ).status_code == 403
+
+    response = login(client, password="wrong password")
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid username or password"
+
+
+def test_login_issues_opaque_session_and_protects_inventory(client):
+    user_id = create_account()
+    response = login(client)
     assert response.status_code == 200
-    devices = response.json()
+    assert response.json()["user"] == {"id": user_id, "username": "admin", "role": "admin"}
+    cookie = response.headers["set-cookie"].lower()
+    assert "httponly" in cookie
+    assert "samesite=strict" in cookie
+    assert client.get("/api/auth/me").json()["username"] == "admin"
+
+    inventory = client.get("/api/simulator/devices")
+    assert inventory.status_code == 200
+    devices = inventory.json()
     assert {device["kind"] for device in devices} == {"ups", "pdu"}
     assert all(device["manufacturer"] == "Simulated" for device in devices)
     assert client.post("/api/simulator/devices").status_code == 405
+
+
+def test_admin_can_create_viewer_but_viewer_cannot_manage_accounts(client):
+    create_account()
+    response = login(client)
+    csrf_token = response.json()["csrf_token"]
+    created = client.post(
+        "/api/auth/users",
+        json={"username": "viewer.one", "password": "a sufficiently long password"},
+        headers={"X-CSRF-Token": csrf_token},
+    )
+    assert created.status_code == 201
+    assert created.json()["role"] == "viewer"
+    assert "password" not in created.json()
+    duplicate = client.post(
+        "/api/auth/users",
+        json={"username": "VIEWER.ONE", "password": "a sufficiently long password"},
+        headers={"X-CSRF-Token": csrf_token},
+    )
+    assert duplicate.status_code == 409
+
+    listed = client.get("/api/auth/users")
+    assert listed.status_code == 200
+    assert {user["role"] for user in listed.json()} == {"admin", "viewer"}
+    assert all("password_hash" not in user for user in listed.json())
+
+    client.post(
+        "/api/auth/logout",
+        headers={"X-CSRF-Token": csrf_token},
+    )
+    viewer_login = login(client, username="viewer.one", password="a sufficiently long password")
+    assert viewer_login.status_code == 200
+    assert client.get("/api/auth/users").status_code == 403
+    assert client.post(
+        "/api/auth/users",
+        json={"username": "another.viewer", "password": "a sufficiently long password"},
+        headers={"X-CSRF-Token": viewer_login.json()["csrf_token"]},
+    ).status_code == 403
+
+
+def test_logout_invalidates_database_session_and_cookie(client):
+    create_account()
+    response = login(client)
+    raw_token = client.cookies.get("powerdeck_session")
+    assert raw_token
+    assert response.status_code == 200
+
+    with app.state.test_session() as db:
+        stored = db.scalar(select(AuthSession))
+        assert stored is not None
+        assert stored.token_hash != raw_token
+
+    logout = client.post(
+        "/api/auth/logout",
+        headers={"X-CSRF-Token": response.json()["csrf_token"]},
+    )
+    assert logout.status_code == 204
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_expired_session_is_rejected_and_deleted(client):
+    user_id = create_account()
+    token = "expired-session-token"
+    from datetime import datetime, timedelta, timezone
+
+    with app.state.test_session() as db:
+        db.add(
+            AuthSession(
+                token_hash=hash_session_token(token),
+                user_id=user_id,
+                created_at=datetime.now(timezone.utc) - timedelta(hours=13),
+                expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
+            )
+        )
+        db.commit()
+    client.cookies.set("powerdeck_session", token)
+
+    assert client.get("/api/auth/me").status_code == 401
+    with app.state.test_session() as db:
+        assert db.get(AuthSession, hash_session_token(token)) is None
+
+
+def test_password_change_rotates_current_session_and_revokes_others(client):
+    create_account()
+    first_login = login(client)
+    other_client = TestClient(app)
+    other_login = login(other_client)
+    assert other_login.status_code == 200
+
+    changed = client.post(
+        "/api/auth/password",
+        json={
+            "current_password": "correct horse battery",
+            "new_password": "another sufficiently long password",
+        },
+        headers={"X-CSRF-Token": first_login.json()["csrf_token"]},
+    )
+    assert changed.status_code == 200
+    assert client.get("/api/auth/me").status_code == 200
+    assert other_client.get("/api/auth/me").status_code == 401
+
+    old_password = login(TestClient(app), password="correct horse battery")
+    new_password = login(TestClient(app), password="another sufficiently long password")
+    assert old_password.status_code == 401
+    assert new_password.status_code == 200
+
+
+def test_login_rate_limit_blocks_excess_attempts():
+    limiter = LoginRateLimiter(limit=2, window_seconds=60)
+    assert limiter.allow("client")
+    assert limiter.allow("client")
+    assert not limiter.allow("client")
+    limiter.clear("client")
+    assert limiter.allow("client")
+
+
+def test_password_hash_is_salted_and_malformed_parameters_are_rejected():
+    first = hash_password("correct horse battery")
+    second = hash_password("correct horse battery")
+    assert first != second
+    assert verify_password("correct horse battery", first)
+    assert not verify_password("wrong password", first)
+    assert not verify_password("correct horse battery", "scrypt$999999999$8$1$x$y")
+
+
+def test_partial_postgres_configuration_does_not_silently_use_sqlite(monkeypatch):
+    for key in ("DATABASE_URL", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("POSTGRES_HOST", "db")
+    with pytest.raises(RuntimeError, match="Missing database configuration"):
+        get_database_url()

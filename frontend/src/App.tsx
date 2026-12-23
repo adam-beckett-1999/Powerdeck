@@ -1,32 +1,234 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { filterDevices, type Device } from './devices'
 import './App.css'
+
+type User = { id: number; username: string; role: 'admin' | 'viewer' }
+type LocalUser = User & { is_active: boolean }
+type AuthStatus = 'loading' | 'ready' | 'unauthenticated' | 'error'
+
+async function loadDevices(signal?: AbortSignal): Promise<Device[]> {
+  const response = await fetch('/api/simulator/devices', { signal })
+  if (!response.ok) throw new Error('Unable to load simulated inventory')
+  return response.json() as Promise<Device[]>
+}
 
 function App() {
   const [devices, setDevices] = useState<Device[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [authStatus, setAuthStatus] = useState<AuthStatus>('loading')
+  const [authError, setAuthError] = useState('')
+  const [csrfToken, setCsrfToken] = useState('')
+  const [user, setUser] = useState<User | null>(null)
+  const [users, setUsers] = useState<LocalUser[]>([])
+  const [userError, setUserError] = useState('')
+  const [passwordError, setPasswordError] = useState('')
+  const [newUsername, setNewUsername] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [updatedPassword, setUpdatedPassword] = useState('')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
   const [query, setQuery] = useState('')
   const [dark, setDark] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
 
+  async function loadUsers(token: string) {
+    const response = await fetch('/api/auth/users')
+    if (!response.ok) throw new Error('Unable to load local accounts')
+    setUsers((await response.json()) as LocalUser[])
+    setCsrfToken(token)
+  }
+
   useEffect(() => {
     const controller = new AbortController()
-    fetch('/api/simulator/devices', { signal: controller.signal })
-      .then((response) => {
-        if (!response.ok) throw new Error('Unable to load simulated inventory')
-        return response.json() as Promise<Device[]>
-      })
-      .then((data) => {
-        setDevices(data)
+    async function initialize() {
+      try {
+        const csrfResponse = await fetch('/api/auth/csrf', { signal: controller.signal })
+        if (!csrfResponse.ok) throw new Error('Unable to initialize authentication')
+        const csrf = (await csrfResponse.json()) as { csrf_token: string }
+        setCsrfToken(csrf.csrf_token)
+
+        const meResponse = await fetch('/api/auth/me', { signal: controller.signal })
+        if (meResponse.status === 401) {
+          setAuthStatus('unauthenticated')
+          return
+        }
+        if (!meResponse.ok) throw new Error('Unable to verify the current session')
+
+        const currentUser = (await meResponse.json()) as User
+        setUser(currentUser)
+        const inventory = await loadDevices(controller.signal)
+        setDevices(inventory)
         setStatus('ready')
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setStatus('error')
-      })
+        if (currentUser.role === 'admin') {
+          const usersResponse = await fetch('/api/auth/users', { signal: controller.signal })
+          if (!usersResponse.ok) throw new Error('Unable to load local accounts')
+          setUsers((await usersResponse.json()) as LocalUser[])
+        }
+        setAuthStatus('ready')
+      } catch {
+        if (!controller.signal.aborted) {
+          setStatus('error')
+          setAuthStatus('error')
+        }
+      }
+    }
+    void initialize()
     return () => controller.abort()
   }, [])
 
+  async function handleLogin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setAuthError('')
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ username, password }),
+      })
+      if (response.status === 429) {
+        setAuthError('Too many sign-in attempts. Wait a minute before trying again.')
+        return
+      }
+      if (!response.ok) {
+        setAuthError(response.status === 401 ? 'Invalid username or password.' : 'Unable to sign in.')
+        return
+      }
+
+      const result = (await response.json()) as { user: User; csrf_token: string }
+      setCsrfToken(result.csrf_token)
+      setUser(result.user)
+      setPassword('')
+      setAuthStatus('ready')
+      setStatus('loading')
+      const inventory = await loadDevices()
+      setDevices(inventory)
+      setStatus('ready')
+      if (result.user.role === 'admin') await loadUsers(result.csrf_token)
+      setAuthStatus('ready')
+    } catch {
+      setStatus('error')
+      setAuthError('Unable to contact the Powerdeck API.')
+    }
+  }
+
+  async function handleLogout() {
+    setAuthError('')
+    try {
+      const response = await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrfToken },
+      })
+      if (!response.ok) throw new Error('Unable to sign out')
+      setUser(null)
+      setDevices([])
+      setUsers([])
+      setAuthStatus('unauthenticated')
+      const csrfResponse = await fetch('/api/auth/csrf')
+      if (csrfResponse.ok) {
+        const result = (await csrfResponse.json()) as { csrf_token: string }
+        setCsrfToken(result.csrf_token)
+      }
+    } catch {
+      setAuthError('Unable to sign out. Check that the API is available and try again.')
+    }
+  }
+
+  async function handleCreateUser(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setUserError('')
+    try {
+      const response = await fetch('/api/auth/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ username: newUsername, password: newPassword }),
+      })
+      if (response.status === 409) {
+        setUserError('That username already exists.')
+        return
+      }
+      if (!response.ok) {
+        setUserError('Unable to create the account. Check the username and password requirements.')
+        return
+      }
+      setNewUsername('')
+      setNewPassword('')
+      await loadUsers(csrfToken)
+    } catch {
+      setUserError('Unable to contact the Powerdeck API.')
+    }
+  }
+
+  async function handlePasswordChange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setPasswordError('')
+    try {
+      const response = await fetch('/api/auth/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: updatedPassword,
+        }),
+      })
+      if (response.status === 403) {
+        setPasswordError('Current password is incorrect.')
+        return
+      }
+      if (!response.ok) {
+        setPasswordError('Unable to change the password. Use at least 12 characters.')
+        return
+      }
+      const result = (await response.json()) as { csrf_token: string }
+      setCsrfToken(result.csrf_token)
+      setCurrentPassword('')
+      setUpdatedPassword('')
+      setPasswordError('Password updated. Other active sessions have been signed out.')
+    } catch {
+      setPasswordError('Unable to contact the Powerdeck API.')
+    }
+  }
+
   const filtered = filterDevices(devices, query)
+
+  if (authStatus === 'loading') {
+    return <main className="auth-page"><p role="status">Loading Powerdeck…</p></main>
+  }
+
+  if (authStatus === 'error') {
+    return (
+      <main className="auth-page">
+        <section className="auth-card">
+          <div className="brand"><span className="brand-mark">P</span><strong>Powerdeck</strong></div>
+          <p role="alert">Unable to connect to the Powerdeck API. Check that the API is running.</p>
+          <button onClick={() => window.location.reload()}>Retry</button>
+        </section>
+      </main>
+    )
+  }
+
+  if (authStatus === 'unauthenticated' || !user) {
+    return (
+      <main className="auth-page">
+        <section className="auth-card">
+          <div className="brand"><span className="brand-mark">P</span><strong>Powerdeck</strong></div>
+          <h1>Sign in</h1>
+          <p>Use your local Powerdeck account.</p>
+          <form onSubmit={handleLogin}>
+            <label htmlFor="login-username">Username</label>
+            <input id="login-username" autoComplete="username" required value={username}
+              onChange={(event) => setUsername(event.target.value)} />
+            <label htmlFor="login-password">Password</label>
+            <input id="login-password" type="password" autoComplete="current-password" required
+              maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} />
+            <button type="submit">Sign in</button>
+          </form>
+          {authError && <p className="form-error" role="alert">{authError}</p>}
+          <p className="setup-help">Create the first administrator with <code>python -m app.auth.cli create-admin</code> from the backend directory.</p>
+        </section>
+      </main>
+    )
+  }
 
   return (
     <div className={`app ${dark ? 'dark' : ''} ${collapsed ? 'collapsed' : ''}`}>
@@ -38,23 +240,28 @@ function App() {
         {!collapsed && <nav aria-label="Main navigation">
           <a className="nav-active" href="#overview">Overview</a>
           <a href="#inventory">Simulated inventory</a>
+          <a href="#security">Account security</a>
+          {user.role === 'admin' && <a href="#accounts">Local accounts</a>}
           <span>UPS &amp; PDU management <small>Planned</small></span>
           <span>Alarms &amp; events <small>Planned</small></span>
-          <span>Settings &amp; users <small>Planned</small></span>
         </nav>}
         <p className="sidebar-footer">Development preview<br />No hardware connected</p>
       </aside>
       <main id="overview">
         <header className="topbar">
-          <span>Powerdeck / Overview</span>
-          <button onClick={() => setDark(!dark)}>{dark ? 'Light theme' : 'Dark theme'}</button>
+          <span>Powerdeck / Overview · {user.username} ({user.role})</span>
+          <div className="topbar-actions">
+            <button onClick={() => setDark(!dark)}>{dark ? 'Light theme' : 'Dark theme'}</button>
+            <button onClick={() => void handleLogout()}>Sign out</button>
+          </div>
         </header>
         <div className="content">
           <div className="heading">
             <div><p className="eyebrow">DEVELOPMENT ENVIRONMENT</p><h1>Fleet overview</h1><p>Explore the application foundation with example devices.</p></div>
             <span className="badge">Simulation only</span>
           </div>
-          <div className="notice"><strong>Not connected to physical devices.</strong> Authentication, discovery, monitoring, and device control are not implemented.</div>
+          {authError && <p className="form-error" role="alert">{authError}</p>}
+          <div className="notice"><strong>Not connected to physical devices.</strong> Authentication is enabled; discovery, monitoring, and device control are not implemented.</div>
           <div className="stats">
             <section><span>Example devices</span><strong>{status === 'ready' ? devices.length : '—'}</strong><small>Simulated inventory</small></section>
             <section><span>Physical devices</span><strong>—</strong><small>Not supported yet</small></section>
@@ -71,6 +278,34 @@ function App() {
                 <tbody>{filtered.map((device) => <tr key={device.id}><td>{device.name}</td><td>{device.kind.toUpperCase()}</td><td>{device.manufacturer}</td><td>{device.model}</td><td><span className="source">Simulated</span></td></tr>)}</tbody>
               </table></div>)}
           </section>
+          <section className="panel account-panel" id="security">
+            <div className="panel-heading"><div><h2>Account security</h2><p>Changing your password signs out other active sessions.</p></div></div>
+            <form className="account-form" onSubmit={handlePasswordChange}>
+              <label>Current password <input type="password" required maxLength={128}
+                autoComplete="current-password" value={currentPassword}
+                onChange={(event) => setCurrentPassword(event.target.value)} /></label>
+              <label>New password <input type="password" required minLength={12} maxLength={128}
+                autoComplete="new-password" value={updatedPassword}
+                onChange={(event) => setUpdatedPassword(event.target.value)} /></label>
+              <button type="submit">Change password</button>
+            </form>
+            {passwordError && <p className={passwordError.startsWith('Password updated') ? 'message' : 'form-error'}
+              role="status">{passwordError}</p>}
+          </section>
+          {user.role === 'admin' && <section className="panel account-panel" id="accounts">
+            <div className="panel-heading"><div><h2>Local accounts</h2><p>Administrators can provision viewer accounts. New accounts cannot administer users.</p></div></div>
+            <form className="account-form" onSubmit={handleCreateUser}>
+              <label>Username <input required minLength={3} maxLength={64} value={newUsername}
+                onChange={(event) => setNewUsername(event.target.value)} /></label>
+              <label>Initial password <input type="password" required minLength={12} maxLength={128}
+                autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
+              <button type="submit">Create viewer</button>
+            </form>
+            {userError && <p className="form-error" role="alert">{userError}</p>}
+            <div className="table-wrap"><table><thead><tr><th>Username</th><th>Role</th><th>Status</th></tr></thead>
+              <tbody>{users.map((account) => <tr key={account.id}><td>{account.username}</td><td>{account.role}</td><td>{account.is_active ? 'Active' : 'Disabled'}</td></tr>)}</tbody>
+            </table></div>
+          </section>}
         </div>
       </main>
     </div>

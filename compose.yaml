@@ -5,6 +5,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
       POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in .env}
+      SESSION_COOKIE_SECURE: "false"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
