@@ -14,9 +14,9 @@ Requirements: Docker with Compose. Copy `.env.example` to `.env` and set a uniqu
 docker compose up --build
 ```
 
-Open http://localhost:5173. The development API is at http://localhost:8000, with OpenAPI documentation at http://localhost:8000/docs. Both ports bind to localhost. The backend applies Alembic migrations before starting. PostgreSQL data persists in the `postgres_data` volume; `docker compose down -v` deletes it.
+Open http://localhost:5173. The development API is at http://localhost:8000, with OpenAPI documentation at http://localhost:8000/docs. Both ports bind to localhost. The backend applies Alembic migrations before starting. PostgreSQL data persists in the `postgres_data` volume; `docker compose down -v` deletes it. PostgreSQL initialises its user, database, and password only when that volume is first created. Changing those values in `.env` does not update an existing database; change them in PostgreSQL as well, or remove the volume if its data is disposable.
 
-For local development without Docker, use Python 3.12+ and Node.js 22+:
+For local development without Docker, use Python 3.12+ and Node.js 24:
 
 ```sh
 python -m venv .venv
