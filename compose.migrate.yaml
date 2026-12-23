@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set the existing POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set the existing POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set the existing POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  migration:
+    build:
+      context: ./backend
+      target: migration
+    environment:
+      MIGRATION_POSTGRES_HOST: db
+      MIGRATION_POSTGRES_DB: ${POSTGRES_DB:?Set the existing POSTGRES_DB in .env}
+      MIGRATION_POSTGRES_USER: ${POSTGRES_USER:?Set the existing POSTGRES_USER in .env}
+      MIGRATION_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set the existing POSTGRES_PASSWORD in .env}
+    volumes:
+      - sqlite_data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "-m", "app.migrate_postgres"]
+
+volumes:
+  postgres_data:
+    external: true
+    name: ${RACKFUSE_POSTGRES_VOLUME:?Set RACKFUSE_POSTGRES_VOLUME to the existing PostgreSQL volume}
