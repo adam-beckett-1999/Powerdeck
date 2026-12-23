@@ -7,6 +7,7 @@ type LocalUser = User & { is_active: boolean }
 type AuthStatus = 'loading' | 'ready' | 'unauthenticated' | 'error'
 type OidcStatus = { enabled: boolean; linked: boolean }
 type OidcSettings = { source: 'none' | 'database' | 'environment'; issuer?: string; client_id?: string; redirect_uri?: string }
+type ProxySettings = { source: 'database' | 'environment'; configured: string[]; active: string[] }
 
 async function loadDevices(signal?: AbortSignal): Promise<Device[]> {
   const response = await fetch('/api/simulator/devices', { signal })
@@ -27,6 +28,9 @@ function App() {
   const [oidcSecret, setOidcSecret] = useState('')
   const [oidcRedirect, setOidcRedirect] = useState('')
   const [oidcSettingsMessage, setOidcSettingsMessage] = useState('')
+  const [proxySettings, setProxySettings] = useState<ProxySettings | null>(null)
+  const [trustedProxies, setTrustedProxies] = useState('')
+  const [proxyMessage, setProxyMessage] = useState('')
   const [settings, setSettings] = useState(window.location.hash.startsWith('#settings'))
   const [csrfToken, setCsrfToken] = useState('')
   const [user, setUser] = useState<User | null>(null)
@@ -61,6 +65,14 @@ function App() {
     setOidcIssuer(result.issuer ?? '')
     setOidcClientId(result.client_id ?? '')
     setOidcRedirect(result.redirect_uri ?? '')
+  }
+
+  async function loadProxySettings(signal?: AbortSignal) {
+    const response = await fetch('/api/settings/proxy', { signal })
+    if (!response.ok) throw new Error('Unable to load proxy settings')
+    const result = (await response.json()) as ProxySettings
+    setProxySettings(result)
+    setTrustedProxies(result.configured.join(', '))
   }
 
   useEffect(() => {
@@ -100,6 +112,7 @@ function App() {
           if (!usersResponse.ok) throw new Error('Unable to load local accounts')
           setUsers((await usersResponse.json()) as LocalUser[])
           await loadOidcSettings(controller.signal)
+          await loadProxySettings(controller.signal)
         }
         setAuthStatus('ready')
       } catch {
@@ -146,6 +159,7 @@ function App() {
       if (result.user.role === 'admin') {
         await loadUsers(result.csrf_token)
         await loadOidcSettings()
+        await loadProxySettings()
       }
       setAuthStatus('ready')
     } catch {
@@ -166,6 +180,9 @@ function App() {
       setDevices([])
       setUsers([])
       setOidcSettings(null)
+      setProxySettings(null)
+      setTrustedProxies('')
+      setProxyMessage('')
       setOidcSecret('')
       setResetPassword('')
       setNewPassword('')
@@ -276,6 +293,24 @@ function App() {
       setOidcSettingsMessage('OIDC settings saved.')
     } catch {
       setOidcSettingsMessage('Unable to save OIDC settings. Check the values and server encryption key.')
+    }
+  }
+
+  async function saveProxySettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setProxyMessage('')
+    if (!window.confirm('Only trust proxy IPs you control. Incorrect settings can allow clients to spoof their address. Save these settings?')) return
+    try {
+      const response = await fetch('/api/settings/proxy', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ trusted_proxies: trustedProxies }),
+      })
+      if (!response.ok) throw new Error('Unable to save proxy settings')
+      await loadProxySettings()
+      setProxyMessage('Saved. Restart the backend to apply these settings.')
+    } catch {
+      setProxyMessage('Unable to save proxy settings. Enter comma-separated IP addresses and check the server configuration.')
     }
   }
 
@@ -447,6 +482,19 @@ function App() {
             </div>}
             {oidcError && <p className="form-error" role="alert">{oidcError}</p>}
           </section>
+          {user.role === 'admin' && <section className="panel account-panel">
+            <div className="panel-heading"><div><h2>Reverse proxy</h2>
+              <p>Trust only proxies that overwrite forwarded headers. Changes take effect after a backend restart.</p></div></div>
+            <p>Currently trusted: {proxySettings?.active.join(', ') || 'none'}</p>
+            {proxySettings?.source === 'environment' ? <p className="message">Trusted proxies are managed by the server environment.</p> :
+              <form className="account-form" onSubmit={saveProxySettings}>
+                <label>Trusted proxy IP addresses (comma-separated; empty disables trust)
+                  <input maxLength={2048} value={trustedProxies} onChange={(event) => setTrustedProxies(event.target.value)} />
+                </label>
+                <button type="submit" disabled={!proxySettings}>Save proxy settings</button>
+              </form>}
+            {proxyMessage && <p className="message" role="status">{proxyMessage}</p>}
+          </section>}
           {user.role === 'admin' && <section className="panel account-panel">
             <div className="panel-heading"><div><h2>OIDC provider configuration</h2>
               <p>Changes can prevent OIDC-only accounts from signing in. The client secret is never displayed; enter it again when saving.</p></div></div>

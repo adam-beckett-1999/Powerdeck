@@ -21,6 +21,7 @@ from app.models import OIDCFlow, OIDCIdentity, OIDCSettings, User
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+    monkeypatch.delenv("TRUSTED_PROXY_IPS", raising=False)
     monkeypatch.setenv("OIDC_ISSUER", "https://issuer.example")
     monkeypatch.setenv("OIDC_CLIENT_ID", "client-id")
     monkeypatch.setenv("OIDC_CLIENT_SECRET", "test-client-secret")
@@ -28,6 +29,7 @@ def client(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    monkeypatch.setattr("app.main.SessionLocal", factory)
 
     def override():
         with factory() as db:

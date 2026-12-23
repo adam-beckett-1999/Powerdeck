@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI
@@ -9,14 +10,26 @@ from starlette.responses import Response
 
 from app.auth.router import get_current_user, router as auth_router
 from app.auth.oidc import router as oidc_router
+from app.database import SessionLocal
 from app.drivers.base import Device, DeviceDriver
 from app.drivers.simulator import SimulatedDriver
 from app.models import User
+from app.proxy import ForwardedHeadersMiddleware, configured_proxies, router as proxy_router
 
-app = FastAPI(title="Powerdeck", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    with SessionLocal() as db:
+        _, app.state.trusted_proxies = configured_proxies(db)
+    yield
+
+
+app = FastAPI(title="Powerdeck", version="0.1.0", lifespan=lifespan)
+app.add_middleware(ForwardedHeadersMiddleware)
 simulator: DeviceDriver = SimulatedDriver()
 app.include_router(auth_router)
 app.include_router(oidc_router)
+app.include_router(proxy_router)
 
 
 @app.exception_handler(RequestValidationError)

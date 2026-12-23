@@ -63,3 +63,10 @@ class OIDCSettings(Base):
     client_id: Mapped[str] = mapped_column(String(512), nullable=False)
     client_secret_encrypted: Mapped[str] = mapped_column(String, nullable=False)
     redirect_uri: Mapped[str] = mapped_column(String(2048), nullable=False)
+
+
+class ProxySettings(Base):
+    __tablename__ = "proxy_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trusted_proxies: Mapped[str] = mapped_column(String(2048), nullable=False)
