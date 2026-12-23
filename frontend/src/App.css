@@ -42,7 +42,7 @@ th { color: var(--muted); font-weight: 600; }
 .auth-card > p { color: #64748b; font-size: 14px; }
 .auth-card form { display: grid; gap: 10px; margin-top: 24px; }
 .auth-card label, .account-form label { color: #425267; font-size: 13px; font-weight: 600; }
-.auth-card input, .account-form input { width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #192536; font: inherit; }
+.auth-card input, .account-form input, .account-form select { width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #192536; font: inherit; }
 .auth-card button, .account-form button { margin-top: 8px; padding: 10px 14px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
 .auth-card .setup-help { margin-top: 24px; font-size: 12px; line-height: 1.6; }
 .setup-help code { overflow-wrap: anywhere; color: #334155; }
