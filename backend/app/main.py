@@ -11,6 +11,7 @@ from starlette.responses import Response
 from app.auth.router import get_current_user, router as auth_router
 from app.auth.oidc import router as oidc_router
 from app.database import SessionLocal
+from app.devices import router as devices_router
 from app.drivers.base import Device, DeviceDriver
 from app.drivers.simulator import SimulatedDriver
 from app.models import User
@@ -29,6 +30,7 @@ app.add_middleware(ForwardedHeadersMiddleware)
 simulator: DeviceDriver = SimulatedDriver()
 app.include_router(auth_router)
 app.include_router(oidc_router)
+app.include_router(devices_router)
 app.include_router(proxy_router)
 
 

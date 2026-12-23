@@ -1,7 +1,8 @@
 import pytest
 from fastapi.testclient import TestClient
 from fastapi import FastAPI, Request
-from sqlalchemy import create_engine, select, text
+from cryptography.fernet import Fernet
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -9,20 +10,29 @@ from sqlalchemy.pool import StaticPool
 from app.auth.limiter import LoginRateLimiter
 from app.auth.security import hash_password, hash_session_token, verify_password
 from app.database import Base, _create_engine, get_database_url, get_db
+from app.device_secrets import decrypt_community
+from app.drivers.snmp import SnmpConnectionError
 from app.main import app
-from app.models import AuthSession, User
+from app.models import AuthSession, DeviceAuditEvent, ManagedDevice, User
 from app.proxy import ForwardedHeadersMiddleware, parse_trusted_proxies
 
 
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+    monkeypatch.setenv("DEVICE_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.delenv("TRUSTED_PROXY_IPS", raising=False)
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
     Base.metadata.create_all(engine)
     test_session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     app.state.test_session = test_session
@@ -396,3 +406,184 @@ def test_sqlite_engine_enforces_foreign_keys(monkeypatch, tmp_path):
             "INSERT INTO oidc_identities (issuer, subject, user_id) VALUES ('issuer', 'subject', 999)"
         ))
     engine.dispose()
+
+
+def create_managed_device(client):
+    create_account()
+    auth = login(client)
+    response = client.post(
+        "/api/devices",
+        json={
+            "name": "Rack PDU",
+            "host": "192.0.2.10",
+            "port": 161,
+            "kind": "pdu",
+            "model": "AP7920",
+            "snmp_version": "v2c",
+            "community": "private-test-community",
+        },
+        headers={"X-CSRF-Token": auth.json()["csrf_token"]},
+    )
+    return auth, response
+
+
+def test_device_management_is_admin_only(client):
+    assert client.get("/api/devices").status_code == 401
+    assert client.get("/api/devices/audit").status_code == 401
+    create_account(role="viewer", username="viewer")
+    login(client, username="viewer")
+    assert client.get("/api/devices").status_code == 403
+
+
+def test_device_secrets_are_encrypted_and_never_returned(client):
+    _, response = create_managed_device(client)
+    assert response.status_code == 201
+    assert response.json()["credential_configured"] is True
+    assert "private-test-community" not in response.text
+    device_id = response.json()["id"]
+    with app.state.test_session() as db:
+        device = db.get(ManagedDevice, device_id)
+        assert device is not None
+        assert device.community_encrypted != "private-test-community"
+        assert decrypt_community(device.community_encrypted) == "private-test-community"
+        event = db.scalar(select(DeviceAuditEvent).where(DeviceAuditEvent.device_id == device_id))
+        assert event is not None
+        assert "private-test-community" not in event.details
+    assert client.get("/api/devices").json()[0]["credential_configured"] is True
+
+
+def test_device_connection_test_requires_explicit_confirmation(client, monkeypatch):
+    auth, response = create_managed_device(client)
+    assert response.status_code == 201
+    monkeypatch.setattr(
+        "app.devices.identify_device",
+        lambda *_args: pytest.fail("unconfirmed request must not connect"),
+    )
+    result = client.post(
+        f"/api/devices/{response.json()['id']}/test",
+        json={"confirmed": False},
+        headers={"X-CSRF-Token": auth.json()["csrf_token"]},
+    )
+    assert result.status_code == 422
+
+
+def test_device_connection_test_records_read_only_result(client, monkeypatch):
+    auth, response = create_managed_device(client)
+    device_id = response.json()["id"]
+
+    async def identify(host, port, version, community):
+        assert (host, port, version, community) == (
+            "192.0.2.10", 161, "v2c", "private-test-community"
+        )
+        return "Example managed device", "1.3.6.1.2.1"
+
+    monkeypatch.setattr("app.devices.identify_device", identify)
+    result = client.post(
+        f"/api/devices/{device_id}/test",
+        json={"confirmed": True},
+        headers={"X-CSRF-Token": auth.json()["csrf_token"]},
+    )
+    assert result.status_code == 200
+    assert result.json()["success"] is True
+    assert result.json()["sys_description"] == "Example managed device"
+    assert "private-test-community" not in result.text
+    with app.state.test_session() as db:
+        device = db.get(ManagedDevice, device_id)
+        event = db.scalar(
+            select(DeviceAuditEvent).where(
+                DeviceAuditEvent.device_id == device_id,
+                DeviceAuditEvent.action == "device.connection_test",
+            )
+        )
+        assert device.connection_status == "connected"
+        assert device.sys_object_id == "1.3.6.1.2.1"
+        assert event is not None and event.outcome == "success"
+        assert event.details == "Read-only system identity query succeeded"
+
+
+def test_failed_device_connection_is_audited_without_secret_details(client, monkeypatch):
+    auth, response = create_managed_device(client)
+    device_id = response.json()["id"]
+
+    async def identify(*_args):
+        raise SnmpConnectionError("No SNMP response received")
+
+    monkeypatch.setattr("app.devices.identify_device", identify)
+    result = client.post(
+        f"/api/devices/{device_id}/test",
+        json={"confirmed": True},
+        headers={"X-CSRF-Token": auth.json()["csrf_token"]},
+    )
+    assert result.status_code == 200
+    assert result.json()["success"] is False
+    assert result.json()["message"] == "No SNMP response received"
+    with app.state.test_session() as db:
+        device = db.get(ManagedDevice, device_id)
+        event = db.scalar(
+            select(DeviceAuditEvent).where(
+                DeviceAuditEvent.device_id == device_id,
+                DeviceAuditEvent.action == "device.connection_test",
+            )
+        )
+        assert device.connection_status == "failed"
+        assert event is not None and event.outcome == "failure"
+        assert "private-test-community" not in event.details
+
+
+def test_device_credentials_require_encryption_key(client, monkeypatch):
+    create_account()
+    auth = login(client)
+    monkeypatch.delenv("DEVICE_ENCRYPTION_KEY")
+    response = client.post(
+        "/api/devices",
+        json={
+            "name": "UPS",
+            "host": "192.0.2.11",
+            "kind": "ups",
+            "snmp_version": "v1",
+            "community": "test",
+        },
+        headers={"X-CSRF-Token": auth.json()["csrf_token"]},
+    )
+    assert response.status_code == 503
+    assert "encryption key" in response.json()["detail"]
+
+
+def test_device_update_rotates_secret_and_delete_preserves_audit(client):
+    auth, response = create_managed_device(client)
+    device_id = response.json()["id"]
+    token = auth.json()["csrf_token"]
+    updated = client.patch(
+        f"/api/devices/{device_id}",
+        json={"name": "Rack PDU 2", "community": "new-read-only-community"},
+        headers={"X-CSRF-Token": token},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Rack PDU 2"
+    assert "new-read-only-community" not in updated.text
+    with app.state.test_session() as db:
+        device = db.get(ManagedDevice, device_id)
+        assert device.connection_status == "untested"
+        assert decrypt_community(device.community_encrypted) == "new-read-only-community"
+    assert [event["action"] for event in client.get(f"/api/devices/{device_id}/audit").json()] == [
+        "device.update",
+        "device.add",
+    ]
+    deleted = client.delete(
+        f"/api/devices/{device_id}",
+        headers={"X-CSRF-Token": token},
+    )
+    assert deleted.status_code == 204
+    with app.state.test_session() as db:
+        assert db.get(ManagedDevice, device_id) is None
+        removal = db.scalar(
+            select(DeviceAuditEvent).where(DeviceAuditEvent.action == "device.delete")
+        )
+        assert removal is not None
+        assert removal.device_id is None
+        assert removal.device_name == "Rack PDU 2"
+        assert removal.actor_name == "admin"
+    history = client.get("/api/devices/audit")
+    assert history.status_code == 200
+    assert history.json()[0]["action"] == "device.delete"
+    assert history.json()[0]["actor_name"] == "admin"
