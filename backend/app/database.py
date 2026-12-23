@@ -35,7 +35,7 @@ def get_database_url() -> URL:
             database=os.environ["POSTGRES_DB"],
         )
 
-    return make_url("sqlite:///./powerdeck.db")
+    return make_url("sqlite:///./rackfuse.db")
 
 
 def _create_engine():

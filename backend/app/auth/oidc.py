@@ -35,7 +35,7 @@ from app.database import get_db
 from app.models import AuthSession, OIDCFlow, OIDCIdentity, OIDCSettings, User
 
 router = APIRouter(prefix="/api/auth/oidc", tags=["authentication"])
-FLOW_COOKIE = "powerdeck_oidc"
+FLOW_COOKIE = "rackfuse_oidc"
 FLOW_SECONDS = 600
 
 

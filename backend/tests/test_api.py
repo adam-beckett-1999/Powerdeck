@@ -249,7 +249,7 @@ def test_admin_can_create_viewer_but_viewer_cannot_manage_accounts(client):
 def test_logout_invalidates_database_session_and_cookie(client):
     create_account()
     response = login(client)
-    raw_token = client.cookies.get("powerdeck_session")
+    raw_token = client.cookies.get("rackfuse_session")
     assert raw_token
     assert response.status_code == 200
 
@@ -281,7 +281,7 @@ def test_expired_session_is_rejected_and_deleted(client):
             )
         )
         db.commit()
-    client.cookies.set("powerdeck_session", token)
+    client.cookies.set("rackfuse_session", token)
 
     assert client.get("/api/auth/me").status_code == 401
     with app.state.test_session() as db:

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160">
+  <rect width="640" height="160" rx="12" fill="#F8FAFC"/>
+  <g transform="translate(20 20) scale(.23)">
+    <g fill="none" stroke="#2563EB" stroke-width="36" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M122 218h180M122 316h180M122 414h180M122 218V414c0 66 28 66 62 66M122 218V120c0-34 28-62 62-62h170"/>
+    </g>
+    <g fill="#16A34A"><circle cx="158" cy="145" r="18"/><circle cx="158" cy="268" r="18"/><circle cx="158" cy="390" r="18"/></g>
+    <path d="M326 94 180 382h142l-64 130 226-286H330z" fill="#0891B2"/>
+  </g>
+  <text x="155" y="92" fill="#0F172A" font-family="Inter,Arial,sans-serif" font-size="64" font-weight="700">RackFuse</text>
+  <text x="158" y="125" fill="#475569" font-family="Inter,Arial,sans-serif" font-size="20">Infrastructure power management.</text>
+</svg>

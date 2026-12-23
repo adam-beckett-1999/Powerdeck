@@ -3,7 +3,7 @@
 .sidebar { width: 240px; flex-shrink: 0; padding: 24px 16px; background: #152335; color: #dbe5f0; display: flex; flex-direction: column; min-height: 100vh; }
 .collapsed .sidebar { width: 150px; }
 .brand { display: flex; gap: 10px; align-items: center; font-size: 19px; }
-.brand-mark { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: #3974de; color: white; }
+.brand-mark { width: 32px; height: 32px; border-radius: 8px; object-fit: contain; }
 .nav-toggle { margin: 28px 0 16px; color: #c3d1e0; text-align: left; background: transparent; border: 0; font-size: 13px; }
 nav { display: grid; gap: 5px; }
 nav a, nav span { padding: 10px; border-radius: 6px; color: #b6c5d5; text-decoration: none; font-size: 14px; }

@@ -24,7 +24,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Powerdeck", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="RackFuse", version="0.1.0", lifespan=lifespan)
 app.add_middleware(ForwardedHeadersMiddleware)
 simulator: DeviceDriver = SimulatedDriver()
 app.include_router(auth_router)

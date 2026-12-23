@@ -35,7 +35,7 @@ def create_admin() -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Manage local Powerdeck accounts")
+    parser = argparse.ArgumentParser(description="Manage local RackFuse accounts")
     parser.add_argument("command", choices=["create-admin"])
     args = parser.parse_args()
     if args.command == "create-admin":
