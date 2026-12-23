@@ -6,6 +6,7 @@ type User = { id: number; username: string; role: 'admin' | 'viewer'; has_passwo
 type LocalUser = User & { is_active: boolean }
 type AuthStatus = 'loading' | 'ready' | 'unauthenticated' | 'error'
 type OidcStatus = { enabled: boolean; linked: boolean }
+type OidcSettings = { source: 'none' | 'database' | 'environment'; issuer?: string; client_id?: string; redirect_uri?: string }
 
 async function loadDevices(signal?: AbortSignal): Promise<Device[]> {
   const response = await fetch('/api/simulator/devices', { signal })
@@ -20,6 +21,12 @@ function App() {
   const [authError, setAuthError] = useState('')
   const [oidc, setOidc] = useState<OidcStatus>({ enabled: false, linked: false })
   const [oidcError, setOidcError] = useState('')
+  const [oidcSettings, setOidcSettings] = useState<OidcSettings | null>(null)
+  const [oidcIssuer, setOidcIssuer] = useState('')
+  const [oidcClientId, setOidcClientId] = useState('')
+  const [oidcSecret, setOidcSecret] = useState('')
+  const [oidcRedirect, setOidcRedirect] = useState('')
+  const [oidcSettingsMessage, setOidcSettingsMessage] = useState('')
   const [settings, setSettings] = useState(window.location.hash.startsWith('#settings'))
   const [csrfToken, setCsrfToken] = useState('')
   const [user, setUser] = useState<User | null>(null)
@@ -28,6 +35,9 @@ function App() {
   const [passwordError, setPasswordError] = useState('')
   const [newUsername, setNewUsername] = useState('')
   const [newPassword, setNewPassword] = useState('')
+  const [resetUserId, setResetUserId] = useState('')
+  const [resetPassword, setResetPassword] = useState('')
+  const [resetMessage, setResetMessage] = useState('')
   const [currentPassword, setCurrentPassword] = useState('')
   const [updatedPassword, setUpdatedPassword] = useState('')
   const [username, setUsername] = useState('')
@@ -41,6 +51,16 @@ function App() {
     if (!response.ok) throw new Error('Unable to load local accounts')
     setUsers((await response.json()) as LocalUser[])
     setCsrfToken(token)
+  }
+
+  async function loadOidcSettings(signal?: AbortSignal) {
+    const response = await fetch('/api/auth/oidc/settings', { signal })
+    if (!response.ok) throw new Error('Unable to load OIDC settings')
+    const result = (await response.json()) as OidcSettings
+    setOidcSettings(result)
+    setOidcIssuer(result.issuer ?? '')
+    setOidcClientId(result.client_id ?? '')
+    setOidcRedirect(result.redirect_uri ?? '')
   }
 
   useEffect(() => {
@@ -79,6 +99,7 @@ function App() {
           const usersResponse = await fetch('/api/auth/users', { signal: controller.signal })
           if (!usersResponse.ok) throw new Error('Unable to load local accounts')
           setUsers((await usersResponse.json()) as LocalUser[])
+          await loadOidcSettings(controller.signal)
         }
         setAuthStatus('ready')
       } catch {
@@ -122,7 +143,10 @@ function App() {
       const inventory = await loadDevices()
       setDevices(inventory)
       setStatus('ready')
-      if (result.user.role === 'admin') await loadUsers(result.csrf_token)
+      if (result.user.role === 'admin') {
+        await loadUsers(result.csrf_token)
+        await loadOidcSettings()
+      }
       setAuthStatus('ready')
     } catch {
       setStatus('error')
@@ -141,6 +165,12 @@ function App() {
       setUser(null)
       setDevices([])
       setUsers([])
+      setOidcSettings(null)
+      setOidcSecret('')
+      setResetPassword('')
+      setNewPassword('')
+      setCurrentPassword('')
+      setUpdatedPassword('')
       setAuthStatus('unauthenticated')
       const csrfResponse = await fetch('/api/auth/csrf')
       if (csrfResponse.ok) {
@@ -204,6 +234,66 @@ function App() {
       setPasswordError('Password updated. Other active sessions have been signed out.')
     } catch {
       setPasswordError('Unable to contact the Powerdeck API.')
+    }
+  }
+
+  async function handleResetPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setResetMessage('')
+    const account = users.find((item) => String(item.id) === resetUserId)
+    if (!account || !window.confirm(`Reset the password for ${account.username} and sign out all their sessions?`)) return
+    try {
+      const response = await fetch(`/api/auth/users/${account.id}/password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ new_password: resetPassword }),
+      })
+      if (!response.ok) throw new Error('Unable to reset password')
+      setResetPassword('')
+      setResetMessage('Password reset. The account’s sessions have been signed out.')
+    } catch {
+      setResetMessage('Unable to reset the password. Check the account and password requirements.')
+    }
+  }
+
+  async function saveOidcSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setOidcSettingsMessage('')
+    if (!window.confirm('Save this provider? Changing it may prevent OIDC-only accounts from signing in.')) return
+    try {
+      const response = await fetch('/api/auth/oidc/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ issuer: oidcIssuer, client_id: oidcClientId, client_secret: oidcSecret, redirect_uri: oidcRedirect }),
+      })
+      if (!response.ok) throw new Error('Unable to save settings')
+      setOidcSecret('')
+      await loadOidcSettings()
+      const status = await fetch('/api/auth/oidc/status')
+      if (!status.ok) throw new Error('Unable to load OIDC status')
+      setOidc((await status.json()) as OidcStatus)
+      setOidcError('')
+      setOidcSettingsMessage('OIDC settings saved.')
+    } catch {
+      setOidcSettingsMessage('Unable to save OIDC settings. Check the values and server encryption key.')
+    }
+  }
+
+  async function disableOidc() {
+    setOidcSettingsMessage('')
+    if (!window.confirm('Disable OIDC? OIDC-only accounts will be unable to sign in until this provider is restored.')) return
+    try {
+      const response = await fetch('/api/auth/oidc/settings', {
+        method: 'DELETE', headers: { 'X-CSRF-Token': csrfToken },
+      })
+      if (!response.ok) throw new Error('Unable to disable OIDC')
+      setOidcSecret('')
+      await loadOidcSettings()
+      setOidc({ enabled: false, linked: false })
+      setOidcError('')
+      setOidcSettingsMessage('OIDC disabled.')
+    } catch {
+      setOidcSettingsMessage('Unable to disable OIDC.')
     }
   }
 
@@ -357,6 +447,20 @@ function App() {
             </div>}
             {oidcError && <p className="form-error" role="alert">{oidcError}</p>}
           </section>
+          {user.role === 'admin' && <section className="panel account-panel">
+            <div className="panel-heading"><div><h2>OIDC provider configuration</h2>
+              <p>Changes can prevent OIDC-only accounts from signing in. The client secret is never displayed; enter it again when saving.</p></div></div>
+            {oidcSettings?.source === 'environment' ? <p className="message">OIDC is managed by the server environment.</p> :
+              <form className="account-form" onSubmit={saveOidcSettings}>
+                <label>Issuer URL <input required type="url" maxLength={512} value={oidcIssuer} onChange={(event) => setOidcIssuer(event.target.value)} /></label>
+                <label>Client ID <input required maxLength={512} value={oidcClientId} onChange={(event) => setOidcClientId(event.target.value)} /></label>
+                <label>Client secret <input required type="password" autoComplete="new-password" maxLength={4096} value={oidcSecret} onChange={(event) => setOidcSecret(event.target.value)} /></label>
+                <label>Redirect URI <input required type="url" maxLength={2048} value={oidcRedirect} onChange={(event) => setOidcRedirect(event.target.value)} /></label>
+                <button type="submit">Save provider</button>
+                {oidcSettings?.source === 'database' && <button type="button" onClick={() => void disableOidc()}>Disable OIDC</button>}
+              </form>}
+            {oidcSettingsMessage && <p className="message" role="status">{oidcSettingsMessage}</p>}
+          </section>}
           {user.role === 'admin' && <section className="panel account-panel" id="accounts">
             <div className="panel-heading"><div><h2>Local accounts</h2><p>Administrators can provision viewer accounts. New accounts cannot administer users.</p></div></div>
             <form className="account-form" onSubmit={handleCreateUser}>
@@ -367,6 +471,17 @@ function App() {
               <button type="submit">Create viewer</button>
             </form>
             {userError && <p className="form-error" role="alert">{userError}</p>}
+            <form className="account-form" onSubmit={handleResetPassword}>
+              <label>Account to reset <select required value={resetUserId} onChange={(event) => setResetUserId(event.target.value)}>
+                <option value="">Select a local viewer</option>
+                {users.filter((account) => account.role === 'viewer' && account.has_password).map((account) =>
+                  <option key={account.id} value={account.id}>{account.username}</option>)}
+              </select></label>
+              <label>New password <input type="password" required minLength={12} maxLength={128}
+                autoComplete="new-password" value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></label>
+              <button type="submit">Reset password</button>
+            </form>
+            {resetMessage && <p className="message" role="status">{resetMessage}</p>}
             <div className="table-wrap"><table><thead><tr><th>Username</th><th>Role</th><th>Status</th></tr></thead>
               <tbody>{users.map((account) => <tr key={account.id}><td>{account.username}</td><td>{account.role}</td><td>{account.is_active ? 'Active' : 'Disabled'}</td></tr>)}</tbody>
             </table></div>

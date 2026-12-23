@@ -4,6 +4,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 from authlib.jose import JsonWebKey, jwt
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from joserfc.errors import JoseError
 from sqlalchemy import create_engine, select
@@ -14,7 +15,7 @@ from app.auth import oidc
 from app.auth.security import hash_password
 from app.database import Base, get_db
 from app.main import app
-from app.models import OIDCIdentity, User
+from app.models import OIDCFlow, OIDCIdentity, OIDCSettings, User
 
 
 @pytest.fixture
@@ -152,6 +153,71 @@ def test_link_fails_if_original_session_was_revoked(client, monkeypatch):
     assert browser.get("/api/auth/oidc/callback", params={"state": state, "code": "code"}).status_code == 401
     with factory() as db:
         assert db.scalar(select(OIDCIdentity)) is None
+
+
+def test_admin_manages_encrypted_settings_and_invalidates_flows(client, monkeypatch):
+    browser, factory = client
+    for key in ("OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_REDIRECT_URI"):
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("OIDC_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    settings = {
+        "issuer": "https://issuer.example", "client_id": "client-id",
+        "client_secret": "private-client-value", "redirect_uri": "http://localhost:5173/api/auth/oidc/callback",
+    }
+    assert browser.get("/api/auth/oidc/settings").status_code == 401
+    login = browser.post("/api/auth/login", json={"username": "admin", "password": "correct horse battery"},
+                         headers={"X-CSRF-Token": token(browser)})
+    headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+    assert browser.put("/api/auth/oidc/settings", json=settings).status_code == 403
+    assert browser.put("/api/auth/oidc/settings", json={**settings, "issuer": "http://invalid"},
+                       headers=headers).status_code == 422
+    assert browser.put("/api/auth/oidc/settings", json=settings, headers=headers).status_code == 204
+    assert browser.get("/api/auth/oidc/status").json()["enabled"]
+    result = browser.get("/api/auth/oidc/settings")
+    assert result.json() == {
+        "source": "database", "issuer": settings["issuer"], "client_id": settings["client_id"],
+        "redirect_uri": settings["redirect_uri"],
+    }
+    assert settings["client_secret"] not in result.text
+    with factory() as db:
+        assert settings["client_secret"] not in db.get(OIDCSettings, 1).client_secret_encrypted
+        assert oidc.get_config(db).client_secret == settings["client_secret"]
+    state = start(browser)
+    headers = {"X-CSRF-Token": token(browser)}
+    assert browser.put("/api/auth/oidc/settings", json=settings, headers=headers).status_code == 204
+    with factory() as db:
+        assert db.scalar(select(OIDCFlow)) is None
+    assert browser.get("/api/auth/oidc/callback", params={"state": state, "code": "code"}).status_code == 400
+    monkeypatch.setenv("OIDC_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    assert browser.get("/api/auth/oidc/status").status_code == 503
+    assert browser.delete("/api/auth/oidc/settings", headers=headers).status_code == 204
+    assert not browser.get("/api/auth/oidc/status").json()["enabled"]
+
+
+def test_settings_require_admin_key_and_do_not_override_environment(client, monkeypatch):
+    browser, factory = client
+    payload = {"issuer": "https://issuer.example", "client_id": "id", "client_secret": "secret",
+               "redirect_uri": "http://localhost/api/auth/oidc/callback"}
+    login = browser.post("/api/auth/login", json={"username": "admin", "password": "correct horse battery"},
+                         headers={"X-CSRF-Token": token(browser)})
+    headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+    assert browser.get("/api/auth/oidc/settings").json() == {"source": "environment"}
+    assert browser.put("/api/auth/oidc/settings", json=payload, headers=headers).status_code == 409
+    assert browser.delete("/api/auth/oidc/settings", headers=headers).status_code == 409
+    for key in ("OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_REDIRECT_URI", "OIDC_ENCRYPTION_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    assert browser.put("/api/auth/oidc/settings", json=payload, headers=headers).status_code == 503
+    with factory() as db:
+        assert db.get(OIDCSettings, 1) is None
+        db.add(User(username="viewer", password_hash=hash_password("correct horse battery"), role="viewer"))
+        db.commit()
+    viewer = TestClient(app)
+    login = viewer.post("/api/auth/login", json={"username": "viewer", "password": "correct horse battery"},
+                        headers={"X-CSRF-Token": token(viewer)})
+    headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+    assert viewer.get("/api/auth/oidc/settings").status_code == 403
+    assert viewer.put("/api/auth/oidc/settings", json=payload, headers=headers).status_code == 403
+    assert viewer.delete("/api/auth/oidc/settings", headers=headers).status_code == 403
 
 
 @pytest.mark.anyio

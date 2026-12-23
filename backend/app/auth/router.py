@@ -54,6 +54,10 @@ class PasswordChangeRequest(BaseModel):
     new_password: str = Field(min_length=12, max_length=PASSWORD_MAX_LENGTH)
 
 
+class PasswordResetRequest(BaseModel):
+    new_password: str = Field(min_length=12, max_length=PASSWORD_MAX_LENGTH)
+
+
 class UserResponse(BaseModel):
     id: int
     username: str
@@ -295,3 +299,25 @@ def create_user(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already exists") from None
     db.refresh(user)
     return UserResponse(id=user.id, username=user.username, role=user.role, has_password=True)
+
+
+@router.post(
+    "/users/{user_id}/password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_csrf)],
+)
+def reset_user_password(
+    user_id: int,
+    payload: PasswordResetRequest,
+    _: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    target = db.get(User, user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if target.role != "viewer" or not target.password_hash:
+        raise HTTPException(status_code=409, detail="Only local viewer passwords can be reset")
+    target.password_hash = hash_password(payload.new_password)
+    db.execute(delete(AuthSession).where(AuthSession.user_id == target.id))
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

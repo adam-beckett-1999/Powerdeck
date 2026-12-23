@@ -216,6 +216,43 @@ def test_password_change_rotates_current_session_and_revokes_others(client):
     assert new_password.status_code == 200
 
 
+def test_admin_resets_only_local_viewer_password_and_revokes_sessions(client):
+    admin_id = create_account()
+    viewer_id = create_account(role="viewer", username="viewer")
+    other_client = TestClient(app)
+    viewer_login = login(other_client, username="viewer")
+    admin_login = login(client)
+    headers = {"X-CSRF-Token": admin_login.json()["csrf_token"]}
+    payload = {"new_password": "a new sufficiently long password"}
+
+    assert other_client.post(f"/api/auth/users/{viewer_id}/password", json=payload, headers={
+        "X-CSRF-Token": viewer_login.json()["csrf_token"]
+    }).status_code == 403
+    assert client.post(f"/api/auth/users/{viewer_id}/password", json=payload).status_code == 403
+    assert client.post(f"/api/auth/users/{admin_id}/password", json=payload, headers=headers).status_code == 409
+    assert client.post("/api/auth/users/9999/password", json=payload, headers=headers).status_code == 404
+    assert client.post(f"/api/auth/users/{viewer_id}/password", json={"new_password": "short"},
+                       headers=headers).status_code == 422
+    assert client.post(f"/api/auth/users/{viewer_id}/password", json=payload, headers=headers).status_code == 204
+    assert other_client.get("/api/auth/me").status_code == 401
+    assert login(TestClient(app), username="viewer").status_code == 401
+    assert login(TestClient(app), username="viewer", password=payload["new_password"]).status_code == 200
+    with app.state.test_session() as db:
+        assert payload["new_password"] not in db.get(User, viewer_id).password_hash
+
+
+def test_reset_does_not_add_password_to_oidc_only_account(client):
+    create_account()
+    with app.state.test_session() as db:
+        user = User(username="oidc-viewer", password_hash=None, role="viewer")
+        db.add(user)
+        db.commit()
+        user_id = user.id
+    headers = {"X-CSRF-Token": login(client).json()["csrf_token"]}
+    assert client.post(f"/api/auth/users/{user_id}/password", headers=headers,
+                       json={"new_password": "a sufficiently long password"}).status_code == 409
+
+
 def test_login_rate_limit_blocks_excess_attempts():
     limiter = LoginRateLimiter(limit=2, window_seconds=60)
     assert limiter.allow("client")

@@ -12,9 +12,11 @@ from authlib.jose import JsonWebToken
 from authlib.jose.errors import JoseError
 from authlib.oauth2.rfc6749 import OAuth2Error
 from authlib.oidc.core import CodeIDToken
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from joserfc.errors import JoseError as ClaimValidationError
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -25,11 +27,12 @@ from app.auth.router import (
     _cookie_secure,
     _set_session_cookie,
     get_current_user,
+    require_admin,
     require_csrf,
 )
 from app.auth.security import hash_session_token, new_session_token
 from app.database import get_db
-from app.models import AuthSession, OIDCFlow, OIDCIdentity, User
+from app.models import AuthSession, OIDCFlow, OIDCIdentity, OIDCSettings, User
 
 router = APIRouter(prefix="/api/auth/oidc", tags=["authentication"])
 FLOW_COOKIE = "powerdeck_oidc"
@@ -44,6 +47,13 @@ class OIDCConfig:
     redirect_uri: str
 
 
+class OIDCSettingsRequest(BaseModel):
+    issuer: str = Field(min_length=1, max_length=512)
+    client_id: str = Field(min_length=1, max_length=512)
+    client_secret: str = Field(min_length=1, max_length=4096)
+    redirect_uri: str = Field(min_length=1, max_length=2048)
+
+
 def _https_url(value: str) -> bool:
     parts = urlsplit(value)
     return (
@@ -52,29 +62,117 @@ def _https_url(value: str) -> bool:
     )
 
 
-def get_config() -> OIDCConfig | None:
-    issuer = os.environ.get("OIDC_ISSUER", "")
-    client_id = os.environ.get("OIDC_CLIENT_ID", "")
-    secret = os.environ.get("OIDC_CLIENT_SECRET", "")
-    redirect = os.environ.get("OIDC_REDIRECT_URI", "")
-    if not any((issuer, client_id, secret, redirect)):
-        return None
-    parts = urlsplit(redirect)
-    local_http = parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")
-    if (
-        not all((issuer, client_id, secret, redirect))
-        or not _https_url(issuer)
-        or bool(urlsplit(issuer).query)
-        or len(issuer) > 512
-        or not (_https_url(redirect) or local_http)
-        or parts.username
-        or parts.password
-        or parts.path != "/api/auth/oidc/callback"
-        or parts.query
-        or parts.fragment
-    ):
-        raise HTTPException(503, "OIDC configuration is incomplete or invalid")
-    return OIDCConfig(issuer, client_id, secret, redirect)
+def _environment_config() -> tuple[str, str, str, str]:
+    return tuple(os.environ.get(key, "") for key in (
+        "OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_REDIRECT_URI"
+    ))
+
+
+def _validate_config(config: OIDCConfig) -> None:
+    issuer, client_id, secret, redirect = config.issuer, config.client_id, config.client_secret, config.redirect_uri
+    try:
+        parts = urlsplit(redirect)
+        issuer_parts = urlsplit(issuer)
+        local_http = parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")
+        valid = (
+            all((issuer, client_id, secret, redirect))
+            and _https_url(issuer)
+            and not issuer_parts.query
+            and len(issuer) <= 512
+            and (_https_url(redirect) or local_http)
+            and not parts.username
+            and not parts.password
+            and parts.path == "/api/auth/oidc/callback"
+            and not parts.query
+            and not parts.fragment
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError("OIDC configuration is incomplete or invalid")
+
+
+def _encryption() -> Fernet:
+    try:
+        return Fernet(os.environ.get("OIDC_ENCRYPTION_KEY", "").encode("ascii"))
+    except (ValueError, UnicodeError) as exc:
+        raise HTTPException(503, "OIDC encryption key is missing or invalid") from exc
+
+
+def get_config(db: Session) -> OIDCConfig | None:
+    values = _environment_config()
+    if any(values):
+        config = OIDCConfig(*values)
+    else:
+        settings = db.get(OIDCSettings, 1)
+        if settings is None:
+            return None
+        try:
+            secret = _encryption().decrypt(settings.client_secret_encrypted.encode("ascii")).decode("utf-8")
+        except (InvalidToken, UnicodeError) as exc:
+            raise HTTPException(503, "Unable to decrypt OIDC configuration") from exc
+        config = OIDCConfig(settings.issuer, settings.client_id, secret, settings.redirect_uri)
+    try:
+        _validate_config(config)
+    except ValueError as exc:
+        raise HTTPException(503, "OIDC configuration is incomplete or invalid") from exc
+    return config
+
+
+@router.get("/settings")
+def read_settings(
+    _: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    if any(_environment_config()):
+        return {"source": "environment"}
+    settings = db.get(OIDCSettings, 1)
+    if settings is None:
+        return {"source": "none"}
+    return {
+        "source": "database", "issuer": settings.issuer,
+        "client_id": settings.client_id, "redirect_uri": settings.redirect_uri,
+    }
+
+
+@router.put("/settings", status_code=204, dependencies=[Depends(require_csrf)])
+def save_settings(
+    payload: OIDCSettingsRequest,
+    _: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    if any(_environment_config()):
+        raise HTTPException(409, "OIDC is managed by the environment")
+    config = OIDCConfig(payload.issuer, payload.client_id, payload.client_secret, payload.redirect_uri)
+    try:
+        _validate_config(config)
+    except ValueError as exc:
+        raise HTTPException(422, "OIDC configuration is incomplete or invalid") from exc
+    encrypted = _encryption().encrypt(payload.client_secret.encode("utf-8")).decode("ascii")
+    settings = db.get(OIDCSettings, 1)
+    if settings is None:
+        settings = OIDCSettings(id=1)
+        db.add(settings)
+    settings.issuer = payload.issuer
+    settings.client_id = payload.client_id
+    settings.client_secret_encrypted = encrypted
+    settings.redirect_uri = payload.redirect_uri
+    db.execute(delete(OIDCFlow))
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.delete("/settings", status_code=204, dependencies=[Depends(require_csrf)])
+def delete_settings(
+    _: Annotated[User, Depends(require_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    if any(_environment_config()):
+        raise HTTPException(409, "OIDC is managed by the environment")
+    db.execute(delete(OIDCFlow))
+    db.execute(delete(OIDCSettings).where(OIDCSettings.id == 1))
+    db.commit()
+    return Response(status_code=204)
 
 
 async def discovery(config: OIDCConfig) -> dict:
@@ -141,7 +239,7 @@ def oidc_status(
     request: Request,
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, bool]:
-    config = get_config()
+    config = get_config(db)
     if config is None:
         return {"enabled": False, "linked": False}
     token = request.cookies.get(SESSION_COOKIE)
@@ -166,7 +264,7 @@ async def start(
     db: Annotated[Session, Depends(get_db)],
     link: bool = False,
 ) -> dict[str, str]:
-    config = get_config()
+    config = get_config(db)
     if config is None:
         raise HTTPException(404, "OIDC is not configured")
     session_hash = None
@@ -215,7 +313,7 @@ async def callback(
     state: str = "",
     code: str = "",
 ) -> Response:
-    config = get_config()
+    config = get_config(db)
     if config is None:
         raise HTTPException(404, "OIDC is not configured")
     cookie = request.cookies.get(FLOW_COOKIE, "")
@@ -284,7 +382,7 @@ def unlink(
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> Response:
-    config = get_config()
+    config = get_config(db)
     if config is None:
         raise HTTPException(404, "OIDC is not configured")
     if not user.password_hash:
