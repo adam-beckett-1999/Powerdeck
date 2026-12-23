@@ -8,6 +8,43 @@ type AuthStatus = 'loading' | 'ready' | 'unauthenticated' | 'error'
 type OidcStatus = { enabled: boolean; linked: boolean }
 type OidcSettings = { source: 'none' | 'database' | 'environment'; issuer?: string; client_id?: string; redirect_uri?: string }
 type ProxySettings = { source: 'database' | 'environment'; configured: string[]; active: string[] }
+type ManagedDevice = {
+  id: number
+  name: string
+  host: string
+  port: number
+  kind: 'ups' | 'pdu'
+  model: string | null
+  snmp_version: 'v1' | 'v2c'
+  credential_configured: boolean
+  connection_status: 'untested' | 'connected' | 'failed'
+  last_test_at: string | null
+  sys_description: string | null
+  sys_object_id: string | null
+}
+type DeviceAuditEvent = {
+  id: number
+  device_name: string
+  actor_name: string
+  action: string
+  outcome: string
+  details: string
+  created_at: string
+}
+type DeviceForm = {
+  id: number | null
+  name: string
+  host: string
+  port: string
+  kind: 'ups' | 'pdu'
+  model: string
+  snmp_version: 'v1' | 'v2c'
+  community: string
+}
+
+const emptyDeviceForm: DeviceForm = {
+  id: null, name: '', host: '', port: '161', kind: 'pdu', model: '', snmp_version: 'v2c', community: '',
+}
 
 async function loadDevices(signal?: AbortSignal): Promise<Device[]> {
   const response = await fetch('/api/simulator/devices', { signal })
@@ -15,8 +52,25 @@ async function loadDevices(signal?: AbortSignal): Promise<Device[]> {
   return response.json() as Promise<Device[]>
 }
 
+async function loadManagedDevices(signal?: AbortSignal): Promise<ManagedDevice[]> {
+  const response = await fetch('/api/devices', { signal })
+  if (!response.ok) throw new Error('Unable to load managed devices')
+  return response.json() as Promise<ManagedDevice[]>
+}
+
+async function loadDeviceAudit(signal?: AbortSignal): Promise<DeviceAuditEvent[]> {
+  const response = await fetch('/api/devices/audit', { signal })
+  if (!response.ok) throw new Error('Unable to load device audit history')
+  return response.json() as Promise<DeviceAuditEvent[]>
+}
+
 function App() {
   const [devices, setDevices] = useState<Device[]>([])
+  const [managedDevices, setManagedDevices] = useState<ManagedDevice[]>([])
+  const [deviceEvents, setDeviceEvents] = useState<DeviceAuditEvent[]>([])
+  const [deviceForm, setDeviceForm] = useState<DeviceForm>(emptyDeviceForm)
+  const [deviceMessage, setDeviceMessage] = useState('')
+  const [deviceError, setDeviceError] = useState('')
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [authStatus, setAuthStatus] = useState<AuthStatus>('loading')
   const [authError, setAuthError] = useState('')
@@ -75,6 +129,15 @@ function App() {
     setTrustedProxies(result.configured.join(', '))
   }
 
+  async function refreshManagedDevices(signal?: AbortSignal) {
+    const [currentDevices, events] = await Promise.all([
+      loadManagedDevices(signal),
+      loadDeviceAudit(signal),
+    ])
+    setManagedDevices(currentDevices)
+    setDeviceEvents(events)
+  }
+
   useEffect(() => {
     function onHashChange() {
       setSettings(window.location.hash.startsWith('#settings'))
@@ -113,6 +176,7 @@ function App() {
           setUsers((await usersResponse.json()) as LocalUser[])
           await loadOidcSettings(controller.signal)
           await loadProxySettings(controller.signal)
+          await refreshManagedDevices(controller.signal)
         }
         setAuthStatus('ready')
       } catch {
@@ -160,6 +224,7 @@ function App() {
         await loadUsers(result.csrf_token)
         await loadOidcSettings()
         await loadProxySettings()
+        await refreshManagedDevices()
       }
       setAuthStatus('ready')
     } catch {
@@ -178,6 +243,11 @@ function App() {
       if (!response.ok) throw new Error('Unable to sign out')
       setUser(null)
       setDevices([])
+      setManagedDevices([])
+      setDeviceEvents([])
+      setDeviceForm(emptyDeviceForm)
+      setDeviceMessage('')
+      setDeviceError('')
       setUsers([])
       setOidcSettings(null)
       setProxySettings(null)
@@ -314,6 +384,84 @@ function App() {
     }
   }
 
+  async function saveDevice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setDeviceMessage('')
+    setDeviceError('')
+    const body = {
+      name: deviceForm.name,
+      host: deviceForm.host,
+      port: Number(deviceForm.port),
+      kind: deviceForm.kind,
+      model: deviceForm.model || null,
+      snmp_version: deviceForm.snmp_version,
+      ...(deviceForm.community ? { community: deviceForm.community } : {}),
+    }
+    try {
+      const response = await fetch(deviceForm.id ? `/api/devices/${deviceForm.id}` : '/api/devices', {
+        method: deviceForm.id ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify(body),
+      })
+      if (response.status === 409) {
+        setDeviceError('A device is already configured at that host and port.')
+        return
+      }
+      if (response.status === 503) {
+        setDeviceError('Device credential encryption is unavailable. Configure DEVICE_ENCRYPTION_KEY and restart the backend.')
+        return
+      }
+      if (!response.ok) throw new Error('Unable to save device')
+      setDeviceForm(emptyDeviceForm)
+      setDeviceMessage('Device settings saved. Test the connection explicitly to verify SNMP access.')
+      await refreshManagedDevices()
+    } catch {
+      setDeviceError('Unable to save device settings. Check the values and backend configuration.')
+    }
+  }
+
+  async function testDevice(id: number) {
+    const device = managedDevices.find((item) => item.id === id)
+    if (!device || !window.confirm(
+      `Send one read-only SNMP identity request to ${device.host}:${device.port}? ` +
+      'SNMPv1/v2c credentials are sent without encryption. No device settings will be changed.',
+    )) return
+    setDeviceMessage('')
+    setDeviceError('')
+    try {
+      const response = await fetch(`/api/devices/${id}/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ confirmed: true }),
+      })
+      if (!response.ok) throw new Error('Unable to test device connection')
+      const result = (await response.json()) as { success: boolean; message: string }
+      setDeviceMessage(`${device.name}: ${result.message}`)
+      await refreshManagedDevices()
+    } catch {
+      setDeviceError('Unable to test the connection. Check the endpoint, SNMP settings, and encryption key.')
+    }
+  }
+
+  async function deleteDevice(id: number) {
+    const device = managedDevices.find((item) => item.id === id)
+    if (!device || !window.confirm(`Remove the saved connection for ${device.name}? This does not change the device.`)) return
+    setDeviceMessage('')
+    setDeviceError('')
+    try {
+      const response = await fetch(`/api/devices/${id}`, {
+        method: 'DELETE',
+        headers: { 'X-CSRF-Token': csrfToken },
+      })
+      if (!response.ok) throw new Error('Unable to remove device')
+      setDeviceMessage('Saved device connection removed.')
+      if (deviceForm.id === id) setDeviceForm(emptyDeviceForm)
+      await refreshManagedDevices()
+    } catch {
+      setDeviceError('Unable to remove the saved device connection.')
+    }
+  }
+
   async function disableOidc() {
     setOidcSettingsMessage('')
     if (!window.confirm('Disable OIDC? OIDC-only accounts will be unable to sign in until this provider is restored.')) return
@@ -414,11 +562,11 @@ function App() {
         {!collapsed && <nav aria-label="Main navigation">
           <a className={!settings ? 'nav-active' : ''} href="#overview">Overview</a>
           <a href="#inventory">Simulated inventory</a>
+          {user.role === 'admin' && <a href="#managed-devices">Connected devices</a>}
           <a className={settings ? 'nav-active' : ''} href="#settings">Settings</a>
-          <span>UPS &amp; PDU management <small>Planned</small></span>
           <span>Alarms &amp; events <small>Planned</small></span>
         </nav>}
-        <p className="sidebar-footer">Development preview<br />No hardware connected</p>
+        <p className="sidebar-footer">Development preview<br />Read-only SNMP checks</p>
       </aside>
       <main id="overview">
         <header className="topbar">
@@ -435,10 +583,10 @@ function App() {
             <span className="badge">Simulation only</span>
           </div>
           {authError && <p className="form-error" role="alert">{authError}</p>}
-          <div className="notice"><strong>Not connected to physical devices.</strong> Authentication is enabled; discovery, monitoring, and device control are not implemented.</div>
+          <div className="notice"><strong>Read-only device connections.</strong> SNMP tests query standard identity objects only; device monitoring and control are not implemented.</div>
           <div className="stats">
             <section><span>Example devices</span><strong>{status === 'ready' ? devices.length : '—'}</strong><small>Simulated inventory</small></section>
-            <section><span>Physical devices</span><strong>—</strong><small>Not supported yet</small></section>
+            <section><span>Configured devices</span><strong>{user.role === 'admin' ? managedDevices.length : '—'}</strong><small>Admin managed</small></section>
             <section><span>Active alarms</span><strong>—</strong><small>Not available yet</small></section>
           </div>
           <section className="panel" id="inventory">
@@ -452,6 +600,65 @@ function App() {
                 <tbody>{filtered.map((device) => <tr key={device.id}><td>{device.name}</td><td>{device.kind.toUpperCase()}</td><td>{device.manufacturer}</td><td>{device.model}</td><td><span className="source">Simulated</span></td></tr>)}</tbody>
               </table></div>)}
           </section>
+          {user.role === 'admin' && <section className="panel account-panel" id="managed-devices">
+            <div className="panel-heading"><div><h2>Connected devices</h2>
+              <p>SNMPv1/v2c read-only identity checks; status shows the last test, not a live connection. No device controls or automatic discovery.</p></div></div>
+            <p className="message">SNMPv1/v2c sends community strings in cleartext. Use a read-only community on a trusted management network. A compatible and configured network-management interface is required.</p>
+            <form className="account-form device-form" onSubmit={saveDevice}>
+              <label>Device name <input required maxLength={128} value={deviceForm.name}
+                onChange={(event) => setDeviceForm({ ...deviceForm, name: event.target.value })} /></label>
+              <label>Host or IP address <input required maxLength={253} value={deviceForm.host}
+                onChange={(event) => setDeviceForm({ ...deviceForm, host: event.target.value })} /></label>
+              <label>Port <input required type="number" min={1} max={65535} value={deviceForm.port}
+                onChange={(event) => setDeviceForm({ ...deviceForm, port: event.target.value })} /></label>
+              <label>Type <select value={deviceForm.kind}
+                onChange={(event) => setDeviceForm({ ...deviceForm, kind: event.target.value as 'ups' | 'pdu' })}>
+                <option value="ups">UPS</option><option value="pdu">PDU</option>
+              </select></label>
+              <label>Model (label only) <input maxLength={128} value={deviceForm.model}
+                onChange={(event) => setDeviceForm({ ...deviceForm, model: event.target.value })} /></label>
+              <label>SNMP version <select value={deviceForm.snmp_version}
+                onChange={(event) => setDeviceForm({ ...deviceForm, snmp_version: event.target.value as 'v1' | 'v2c' })}>
+                <option value="v1">SNMPv1</option><option value="v2c">SNMPv2c</option>
+              </select></label>
+              <label>Community string {deviceForm.id && '(leave blank to keep current)'}
+                <input type="password" autoComplete="new-password" maxLength={255}
+                  required={!deviceForm.id} value={deviceForm.community}
+                  onChange={(event) => setDeviceForm({ ...deviceForm, community: event.target.value })} />
+              </label>
+              <button type="submit">{deviceForm.id ? 'Save device changes' : 'Add device'}</button>
+              {deviceForm.id && <button type="button" onClick={() => setDeviceForm(emptyDeviceForm)}>Cancel edit</button>}
+            </form>
+            {deviceError && <p className="form-error" role="alert">{deviceError}</p>}
+            {deviceMessage && <p className="message" role="status">{deviceMessage}</p>}
+            {managedDevices.length === 0 ? <p className="message">No physical device connections configured.</p> :
+              <div className="table-wrap"><table><thead><tr>
+                <th>Name</th><th>Endpoint</th><th>Type / model</th><th>SNMP</th><th>Last test</th><th>Device identity</th><th>Actions</th>
+              </tr></thead><tbody>{managedDevices.map((device) => <tr key={device.id}>
+                <td>{device.name}</td><td>{device.host}:{device.port}</td>
+                <td>{device.kind.toUpperCase()} / {device.model || 'not specified'}</td>
+                <td>{device.snmp_version}</td><td>{device.connection_status}
+                  {device.last_test_at && <><br /><small>{new Date(device.last_test_at).toLocaleString()}</small></>}</td>
+                <td>{device.sys_description || 'Not tested'}{device.sys_object_id && <><br /><small>{device.sys_object_id}</small></>}</td>
+                <td>
+                  <button type="button" onClick={() => void testDevice(device.id)}>Test read-only connection</button>
+                  <button type="button" onClick={() => setDeviceForm({
+                    id: device.id, name: device.name, host: device.host, port: String(device.port),
+                    kind: device.kind, model: device.model || '', snmp_version: device.snmp_version, community: '',
+                  })}>Edit</button>
+                  <button type="button" onClick={() => void deleteDevice(device.id)}>Remove</button>
+                </td>
+              </tr>)}</tbody></table></div>}
+            <div className="panel-heading"><div><h3>Recent device activity</h3>
+              <p>Configuration changes and explicit connection tests; credentials are never recorded.</p></div></div>
+            {deviceEvents.length === 0 ? <p className="message">No device activity recorded.</p> :
+              <div className="table-wrap"><table><thead><tr>
+                <th>Time</th><th>Device</th><th>Administrator</th><th>Action</th><th>Result</th><th>Details</th>
+              </tr></thead><tbody>{deviceEvents.map((event) => <tr key={event.id}>
+                <td>{new Date(event.created_at).toLocaleString()}</td><td>{event.device_name}</td>
+                <td>{event.actor_name}</td><td>{event.action}</td><td>{event.outcome}</td><td>{event.details}</td>
+              </tr>)}</tbody></table></div>}
+          </section>}
           </>}
           {settings && <>
           <div className="heading"><div><p className="eyebrow">RACKFUSE</p><h1>Settings</h1><p>Manage your account and sign-in methods.</p></div></div>

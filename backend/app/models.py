@@ -70,3 +70,42 @@ class ProxySettings(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     trusted_proxies: Mapped[str] = mapped_column(String(2048), nullable=False)
+
+
+class ManagedDevice(Base):
+    __tablename__ = "managed_devices"
+    __table_args__ = (UniqueConstraint("host", "port"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    host: Mapped[str] = mapped_column(String(253), nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False, default=161)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    snmp_version: Mapped[str] = mapped_column(String(4), nullable=False)
+    community_encrypted: Mapped[str] = mapped_column(String(1024), nullable=False)
+    connection_status: Mapped[str] = mapped_column(String(16), nullable=False, default="untested")
+    last_test_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sys_description: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    sys_object_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class DeviceAuditEvent(Base):
+    __tablename__ = "device_audit_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    device_id: Mapped[int | None] = mapped_column(
+        ForeignKey("managed_devices.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    device_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    actor_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    details: Mapped[str] = mapped_column(String(512), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

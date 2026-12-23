@@ -6,7 +6,7 @@ RackFuse is an open-source, self-hosted infrastructure power management controll
 
 ## Status
 
-This is an early Phase 1 foundation, **not production-ready**. The interface and API display only clearly labelled simulated devices. Local account authentication, server-side sessions, and basic administrator/viewer roles are implemented, but there is no physical-device communication, discovery, adoption, polling, outlet control, or device credential storage. The Compose setup disables the Secure cookie attribute for local HTTP only; use HTTPS and secure cookies before any non-local deployment. Do not expose this development environment to untrusted networks or connect it to real devices. APC NMC1/NMC2/NMC3 compatibility has not been tested or established.
+This is an early Phase 1 foundation, **not production-ready**. Local account authentication, server-side sessions, and basic administrator/viewer roles are implemented. Administrators can configure SNMPv1/v2c endpoints and explicitly test read-only access to the standard SNMP system identity objects; no APC-specific monitoring, discovery, polling, or device control is implemented. Physical-device compatibility has not been verified. The Compose setup disables the Secure cookie attribute for local HTTP only; use HTTPS and secure cookies before any non-local deployment. Do not expose this development environment to untrusted networks or connect it to real devices without first reviewing the security guidance.
 
 ## Development setup
 
@@ -19,6 +19,14 @@ docker compose up --build
 Open http://localhost:5173. The development API is at http://localhost:8000, with OpenAPI documentation at http://localhost:8000/docs. Both ports bind to localhost. The backend applies Alembic migrations before starting. SQLite data persists in the `sqlite_data` volume; `docker compose down -v` deletes it. Protect database files and backups, which include account and session data. Use SQLite's backup API or stop the backend before copying the database. SQLite is intended for a single backend instance; concurrent writes are serialized.
 
 Before the first sign-in, create the initial administrator with `docker compose exec backend python -m app.auth.cli create-admin`.
+
+Before saving device connection credentials, generate a dedicated Fernet key and set `DEVICE_ENCRYPTION_KEY` in `.env`:
+
+```sh
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Do not reuse `OIDC_ENCRYPTION_KEY`. Back up both keys separately from the database; losing the device key makes saved SNMP community strings unrecoverable. Device credentials are encrypted at rest but SNMPv1/v2c sends community strings in cleartext over the network. Use a read-only community on an isolated management network; do not use a write-enabled community. SNMPv3, background polling, and control operations are not implemented. You can enter the AP7920 and SMT1500RMI2U under **Connected devices** as inventory labels, but neither model has been tested for RackFuse compatibility. The UPS needs a compatible configured network-management interface.
 
 For local development without Docker, use Python 3.12+ and Node.js 24. The backend uses a local SQLite database at `backend/rackfuse.db`, or a SQLite `DATABASE_URL` if set. Remove any exported `POSTGRES_*` settings first; they cause startup to fail rather than silently create an empty database.
 
@@ -67,7 +75,8 @@ Uvicorn's own proxy-header handling must remain disabled with `--no-proxy-header
 
 Administrators can configure one trusted provider in **Settings → OIDC provider configuration**. Before doing so, generate a Fernet key with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and set `OIDC_ENCRYPTION_KEY` in the backend environment (or local `.env` for Compose). Keep the key outside the database, restrict access to it and back it up separately: losing or changing it makes the stored client secret unreadable until the provider is reconfigured. The client secret is encrypted in the database and is never returned by the settings API. Enter it again when saving changes. Protect the environment, database backups and transport as well; encryption at rest does not protect a compromised running server.
 
-Environment variables and Compose `.env` files are not encrypted by RackFuse; protect them with operating-system permissions or an external secret manager. The database also temporarily stores OIDC PKCE verifiers and nonces for in-progress flows; expired flows are removed when another flow starts. Device credentials are not yet supported or stored.
+Environment variables and Compose `.env` files are not encrypted by RackFuse; protect them with operating-system permissions or an external secret manager. The database also temporarily stores OIDC PKCE verifiers and nonces for in-progress flows; expired flows are removed when another flow starts.
+Device SNMP credentials are encrypted using the separate `DEVICE_ENCRYPTION_KEY`; never log or expose them through the API. Only administrators can add, update, remove, or test device connections. Testing requires explicit confirmation, records an audit event, and sends a bounded, single read-only SNMP GET for `sysDescr` and `sysObjectID`. These standard identity values are not a verified APC capability profile. SNMPv1/v2c is not encrypted in transit; keep it on a trusted management network and use a read-only community. SNMPv3, scheduled polling, APC-specific OIDs, outlet control, and UPS operations are not implemented.
 
 Alternatively, configure `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `OIDC_REDIRECT_URI` in the backend environment. If any of these are set, the environment takes precedence and UI changes are blocked; remove all four to use UI-managed settings. Register the exact redirect URI with the provider; for the local Vite UI use `http://localhost:5173/api/auth/oidc/callback`. The issuer and provider endpoints must use HTTPS. The callback must use HTTPS except on loopback. The provider must advertise PKCE S256 and RS256 ID tokens and support client-secret basic authentication. Only configure providers trusted by the administrator; the server contacts the configured provider and its advertised endpoints.
 
@@ -89,4 +98,4 @@ Avoid printing resolved Compose configuration when it contains secrets. Tests do
 
 ## Design and plans
 
-See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), and [development conventions](AGENTS.md). Future work includes administrator account recovery and lifecycle management, encrypted device credentials, audited and confirmed device operations, and capability-based APC integration. No SNMP OIDs or hardware capabilities are assumed in this foundation.
+See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), and [development conventions](AGENTS.md). Future work includes administrator account recovery and lifecycle management, SNMPv3, polling, verified APC capability profiles, and audited and confirmed device operations. No APC-specific OIDs or hardware capabilities are assumed in this foundation.
