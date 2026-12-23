@@ -31,8 +31,8 @@ In another terminal, run `cd frontend && npm ci && npm run dev`. The Vite server
 ## Checks
 
 ```sh
-cd backend && python -m pytest && ruff check .
-cd frontend && npm ci && npm run lint && npm test && npm run build
+(cd backend && python -m pytest && ruff check .)
+(cd frontend && npm ci && npm run lint && npm test && npm run build)
 docker compose config
 ```
 
