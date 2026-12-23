@@ -21,7 +21,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
       POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in .env}
-      SESSION_COOKIE_SECURE: "false"
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
@@ -39,12 +40,13 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
-    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --no-access-log"
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --no-access-log --no-proxy-headers"
 
   frontend:
     build: ./frontend
     environment:
       API_PROXY_TARGET: http://backend:8000
+      POWERDECK_ALLOWED_HOSTS: ${POWERDECK_ALLOWED_HOSTS:-}
     ports:
       - "127.0.0.1:5173:5173"
     volumes:

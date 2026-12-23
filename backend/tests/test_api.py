@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+from fastapi import FastAPI, Request
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -9,11 +10,13 @@ from app.auth.security import hash_password, hash_session_token, verify_password
 from app.database import Base, get_database_url, get_db
 from app.main import app
 from app.models import AuthSession, User
+from app.proxy import ForwardedHeadersMiddleware, parse_trusted_proxies
 
 
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+    monkeypatch.delenv("TRUSTED_PROXY_IPS", raising=False)
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -22,6 +25,7 @@ def client(monkeypatch):
     Base.metadata.create_all(engine)
     test_session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     app.state.test_session = test_session
+    monkeypatch.setattr("app.main.SessionLocal", test_session)
 
     def override_get_db():
         with test_session() as session:
@@ -61,6 +65,99 @@ def login(client, username="admin", password="correct horse battery"):
 
 def test_health_is_public(client):
     assert client.get("/api/health").json() == {"status": "ok"}
+
+
+@pytest.mark.parametrize("value", ["*", "0.0.0.0/0", "127.0.0.1,", "proxy.example", "bad"])
+def test_invalid_trusted_proxy_values_are_rejected(value):
+    with pytest.raises(ValueError):
+        parse_trusted_proxies(value)
+
+
+def test_forwarded_headers_are_only_used_from_trusted_peers():
+    test_app = FastAPI()
+    test_app.state.trusted_proxies = ["192.0.2.10"]
+    test_app.add_middleware(ForwardedHeadersMiddleware)
+
+    @test_app.get("/")
+    def request_info(request: Request):
+        return {"client": request.client.host, "scheme": request.url.scheme}
+
+    headers = {"X-Forwarded-For": "198.51.100.5", "X-Forwarded-Proto": "https"}
+    trusted = TestClient(test_app, client=("192.0.2.10", 1234))
+    untrusted = TestClient(test_app, client=("192.0.2.11", 1234))
+    assert trusted.get("/", headers=headers).json() == {"client": "198.51.100.5", "scheme": "https"}
+    assert untrusted.get("/", headers=headers).json() == {"client": "192.0.2.11", "scheme": "http"}
+    headers["X-Forwarded-For"] = "203.0.113.1, 198.51.100.5, 192.0.2.10"
+    assert trusted.get("/", headers=headers).json()["client"] == "198.51.100.5"
+
+
+def test_login_rate_limit_uses_client_ip_from_trusted_proxy(client, monkeypatch):
+    seen = []
+    monkeypatch.setattr("app.auth.router.login_limiter.allow", lambda address: seen.append(address) or False)
+    app.state.trusted_proxies = ["192.0.2.10"]
+    proxy_client = TestClient(app, client=("192.0.2.10", 1234))
+    token = csrf(proxy_client)
+    response = proxy_client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "irrelevant"},
+        headers={"X-CSRF-Token": token, "X-Forwarded-For": "198.51.100.5"},
+    )
+    assert response.status_code == 429
+    assert seen == ["198.51.100.5"]
+
+
+def test_proxy_settings_are_admin_only_csrf_protected_and_apply_after_restart(client):
+    assert client.get("/api/settings/proxy").status_code == 401
+    create_account()
+    response = login(client)
+    token = response.json()["csrf_token"]
+    assert client.put("/api/settings/proxy", json={"trusted_proxies": "192.0.2.10"}).status_code == 403
+    assert client.put(
+        "/api/settings/proxy", json={"trusted_proxies": "*"}, headers={"X-CSRF-Token": token}
+    ).status_code == 422
+    assert client.put(
+        "/api/settings/proxy",
+        json={"trusted_proxies": "192.0.2.10, 2001:db8::1"},
+        headers={"X-CSRF-Token": token},
+    ).status_code == 204
+    assert client.get("/api/settings/proxy").json() == {
+        "source": "database", "configured": ["192.0.2.10", "2001:db8::1"], "active": [],
+    }
+
+    with TestClient(app) as restarted:
+        assert restarted.get("/api/health").status_code == 200
+        assert app.state.trusted_proxies == ["192.0.2.10", "2001:db8::1"]
+
+    create_account(role="viewer", username="viewer")
+    viewer = TestClient(app)
+    viewer_token = login(viewer, username="viewer").json()["csrf_token"]
+    assert viewer.get("/api/settings/proxy").status_code == 403
+    assert viewer.put(
+        "/api/settings/proxy", json={"trusted_proxies": ""}, headers={"X-CSRF-Token": viewer_token}
+    ).status_code == 403
+
+
+def test_proxy_environment_override_is_read_only_and_validated(client, monkeypatch):
+    create_account()
+    token = login(client).json()["csrf_token"]
+    monkeypatch.setenv("TRUSTED_PROXY_IPS", "192.0.2.20")
+    with TestClient(app) as restarted:
+        assert app.state.trusted_proxies == ["192.0.2.20"]
+        restarted.cookies.update(client.cookies)
+        assert restarted.get("/api/settings/proxy").json() == {
+            "source": "environment", "configured": ["192.0.2.20"], "active": ["192.0.2.20"],
+        }
+        assert restarted.put(
+            "/api/settings/proxy",
+            json={"trusted_proxies": "192.0.2.10"},
+            headers={"X-CSRF-Token": token},
+        ).status_code == 409
+    monkeypatch.setenv("TRUSTED_PROXY_IPS", "none")
+    with TestClient(app):
+        assert app.state.trusted_proxies == []
+    monkeypatch.setenv("TRUSTED_PROXY_IPS", "*")
+    with pytest.raises(ValueError), TestClient(app):
+        pass
 
 
 def test_simulated_inventory_requires_authentication(client):

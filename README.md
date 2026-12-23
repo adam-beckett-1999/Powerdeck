@@ -25,20 +25,26 @@ python -m venv .venv
 . .venv/bin/activate
 pip install -r backend/requirements-dev.txt
 cd backend
-SESSION_COOKIE_SECURE=false uvicorn app.main:app --reload --no-access-log
-```
-
-Apply migrations and create the initial administrator before signing in:
-
-```sh
-cd backend
 alembic upgrade head
 python -m app.auth.cli create-admin
+SESSION_COOKIE_SECURE=false uvicorn app.main:app --reload --no-access-log --no-proxy-headers
 ```
 
-The CLI prompts for a username and password without echoing the password. Passwords must be at least 12 characters. Authenticated administrators can create viewer accounts and reset existing local viewer passwords in the UI; resets revoke all sessions for that account. Communicate the new password securely and have the user change it after signing in; a change is not enforced automatically. Administrators must use their own password change form, and resets cannot add a password to an OIDC-only account. Users can change their own password, which revokes their other sessions. Public registration is disabled. Local non-HTTPS development must set `SESSION_COOKIE_SECURE=false` in the backend environment. The default is `true`. In Docker Compose, the environment explicitly disables Secure cookies because the development UI uses localhost HTTP.
+The CLI prompts for a username and password without echoing the password. Passwords must be at least 12 characters. Authenticated administrators can create viewer accounts and reset existing local viewer passwords in the UI; resets revoke all sessions for that account. Communicate the new password securely and have the user change it after signing in; a change is not enforced automatically. Administrators must use their own password change form, and resets cannot add a password to an OIDC-only account. Users can change their own password, which revokes their other sessions. Public registration is disabled. Local non-HTTPS development must set `SESSION_COOKIE_SECURE=false` in the backend environment. The default is `true`. Docker Compose defaults to disabling Secure cookies because the development UI uses localhost HTTP.
 
 In another terminal, run `cd frontend && npm ci && npm run dev`. The Vite server proxies `/api` to `http://localhost:8000`. To use PostgreSQL locally, set `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` before running the migration commands.
+
+## Reverse proxy (development only)
+
+Powerdeck supports a reverse proxy at the **domain root**, not under a path prefix. This does not make the development setup production-ready; do not expose it to untrusted networks. Keep the existing backend and Vite ports bound to localhost and restrict access to the proxy. Use HTTPS and set `SESSION_COOKIE_SECURE=true` when accessing it over HTTPS. This changes the Compose default of `false`, which is only for local HTTP.
+
+Configure the proxy to reject unexpected `Host` headers, send `/api` and `/api/*` directly to the backend at `127.0.0.1:8000`, and send all other paths to Vite at `127.0.0.1:5173`. Preserve the public `Host` header for Vite, and proxy WebSocket upgrades for Vite's development client. Set `POWERDECK_ALLOWED_HOSTS` to a comma-separated list of exact public DNS hostnames, without schemes or ports, for example `powerdeck.example.test`. Restart the frontend after changing it. Localhost remains available. Do not use wildcard hosts or Vite's `allowedHosts: true`.
+
+By default, the backend ignores forwarded headers. In **Settings → Reverse proxy**, administrators can enter a comma-separated list of exact trusted proxy IP addresses and restart the backend to apply it. Alternatively, set `TRUSTED_PROXY_IPS` in the backend environment or Compose `.env`; a nonempty value overrides and locks the UI setting. Use `TRUSTED_PROXY_IPS=none` to explicitly disable trust even when a UI setting exists. Invalid addresses prevent startup. IP ranges, hostnames, and wildcards are not supported. The UI displays active and saved settings separately. After changing Compose environment values, run `docker compose up -d` to recreate affected containers; `docker compose restart` alone does not apply changed environment values.
+
+The trusted address must be the immediate peer address **as seen by the backend**, which can differ from the proxy's host address because of Docker networking. Trust only addresses exclusively controlled by your proxy; in particular, trusting loopback or a shared Docker gateway can also trust other local processes or containers. Prevent direct backend access by untrusted clients. The proxy must discard client-supplied `X-Forwarded-For` and `X-Forwarded-Proto` and set them itself; otherwise clients can spoof their address and bypass per-client login limits. Only `X-Forwarded-For` and `X-Forwarded-Proto` are processed, not `Forwarded` or `X-Forwarded-Host`. For chained proxies, all trusted hops must be controlled and correctly sanitize these headers. The local rate limiter remains in-process; use proxy-side rate limiting too.
+
+Uvicorn's own proxy-header handling must remain disabled with `--no-proxy-headers`; Powerdeck applies its own trusted-IP configuration instead. Keep access logging disabled or configure logs to exclude OIDC callback query strings, cookies, tokens, and secrets. If OIDC is enabled, register the public HTTPS callback `https://your-host/api/auth/oidc/callback` and configure the same URI in Powerdeck.
 
 ## Optional OIDC sign-in
 
