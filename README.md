@@ -1,6 +1,8 @@
-# Powerdeck
+# RackFuse
 
-Powerdeck is an open-source, self-hosted management controller being developed for APC UPS and rack PDU fleets. Its goal is a central management experience, not just a monitoring dashboard.
+![RackFuse](docs/readme-banner.svg)
+
+RackFuse is an open-source, self-hosted infrastructure power management controller being developed for APC UPS and rack PDU fleets. Its goal is a central management experience, not just a monitoring dashboard.
 
 ## Status
 
@@ -18,7 +20,7 @@ Open http://localhost:5173. The development API is at http://localhost:8000, wit
 
 Before the first sign-in, create the initial administrator with `docker compose exec backend python -m app.auth.cli create-admin`.
 
-For local development without Docker, use Python 3.12+ and Node.js 24. Without PostgreSQL configuration, the backend uses a local SQLite database at `backend/powerdeck.db`:
+For local development without Docker, use Python 3.12+ and Node.js 24. Without PostgreSQL configuration, the backend uses a local SQLite database at `backend/rackfuse.db`:
 
 ```sh
 python -m venv .venv
@@ -36,21 +38,21 @@ In another terminal, run `cd frontend && npm ci && npm run dev`. The Vite server
 
 ## Reverse proxy (development only)
 
-Powerdeck supports a reverse proxy at the **domain root**, not under a path prefix. This does not make the development setup production-ready; do not expose it to untrusted networks. Keep the existing backend and Vite ports bound to localhost and restrict access to the proxy. Use HTTPS and set `SESSION_COOKIE_SECURE=true` when accessing it over HTTPS. This changes the Compose default of `false`, which is only for local HTTP.
+RackFuse supports a reverse proxy at the **domain root**, not under a path prefix. This does not make the development setup production-ready; do not expose it to untrusted networks. Keep the existing backend and Vite ports bound to localhost and restrict access to the proxy. Use HTTPS and set `SESSION_COOKIE_SECURE=true` when accessing it over HTTPS. This changes the Compose default of `false`, which is only for local HTTP.
 
-Configure the proxy to reject unexpected `Host` headers, send `/api` and `/api/*` directly to the backend at `127.0.0.1:8000`, and send all other paths to Vite at `127.0.0.1:5173`. Preserve the public `Host` header for Vite, and proxy WebSocket upgrades for Vite's development client. Set `POWERDECK_ALLOWED_HOSTS` to a comma-separated list of exact public DNS hostnames, without schemes or ports, for example `powerdeck.example.test`. Restart the frontend after changing it. Localhost remains available. Do not use wildcard hosts or Vite's `allowedHosts: true`.
+Configure the proxy to reject unexpected `Host` headers, send `/api` and `/api/*` directly to the backend at `127.0.0.1:8000`, and send all other paths to Vite at `127.0.0.1:5173`. Preserve the public `Host` header for Vite, and proxy WebSocket upgrades for Vite's development client. Set `RACKFUSE_ALLOWED_HOSTS` to a comma-separated list of exact public DNS hostnames, without schemes or ports, for example `rackfuse.example.test`. Restart the frontend after changing it. Localhost remains available. Do not use wildcard hosts or Vite's `allowedHosts: true`.
 
 By default, the backend ignores forwarded headers. In **Settings → Reverse proxy**, administrators can enter a comma-separated list of exact trusted proxy IP addresses and restart the backend to apply it. Alternatively, set `TRUSTED_PROXY_IPS` in the backend environment or Compose `.env`; a nonempty value overrides and locks the UI setting. Use `TRUSTED_PROXY_IPS=none` to explicitly disable trust even when a UI setting exists. Invalid addresses prevent startup. IP ranges, hostnames, and wildcards are not supported. The UI displays active and saved settings separately. After changing Compose environment values, run `docker compose up -d` to recreate affected containers; `docker compose restart` alone does not apply changed environment values.
 
 The trusted address must be the immediate peer address **as seen by the backend**, which can differ from the proxy's host address because of Docker networking. Trust only addresses exclusively controlled by your proxy; in particular, trusting loopback or a shared Docker gateway can also trust other local processes or containers. Prevent direct backend access by untrusted clients. The proxy must discard client-supplied `X-Forwarded-For` and `X-Forwarded-Proto` and set them itself; otherwise clients can spoof their address and bypass per-client login limits. Only `X-Forwarded-For` and `X-Forwarded-Proto` are processed, not `Forwarded` or `X-Forwarded-Host`. For chained proxies, all trusted hops must be controlled and correctly sanitize these headers. The local rate limiter remains in-process; use proxy-side rate limiting too.
 
-Uvicorn's own proxy-header handling must remain disabled with `--no-proxy-headers`; Powerdeck applies its own trusted-IP configuration instead. Keep access logging disabled or configure logs to exclude OIDC callback query strings, cookies, tokens, and secrets. If OIDC is enabled, register the public HTTPS callback `https://your-host/api/auth/oidc/callback` and configure the same URI in Powerdeck.
+Uvicorn's own proxy-header handling must remain disabled with `--no-proxy-headers`; RackFuse applies its own trusted-IP configuration instead. Keep access logging disabled or configure logs to exclude OIDC callback query strings, cookies, tokens, and secrets. If OIDC is enabled, register the public HTTPS callback `https://your-host/api/auth/oidc/callback` and configure the same URI in RackFuse.
 
 ## Optional OIDC sign-in
 
 Administrators can configure one trusted provider in **Settings → OIDC provider configuration**. Before doing so, generate a Fernet key with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and set `OIDC_ENCRYPTION_KEY` in the backend environment (or local `.env` for Compose). Keep the key outside the database, restrict access to it and back it up separately: losing or changing it makes the stored client secret unreadable until the provider is reconfigured. The client secret is encrypted in the database and is never returned by the settings API. Enter it again when saving changes. Protect the environment, database backups and transport as well; encryption at rest does not protect a compromised running server.
 
-Environment variables and Compose `.env` files are not encrypted by Powerdeck; protect them with operating-system permissions or an external secret manager. The database also temporarily stores OIDC PKCE verifiers and nonces for in-progress flows; expired flows are removed when another flow starts. Device credentials are not yet supported or stored.
+Environment variables and Compose `.env` files are not encrypted by RackFuse; protect them with operating-system permissions or an external secret manager. The database also temporarily stores OIDC PKCE verifiers and nonces for in-progress flows; expired flows are removed when another flow starts. Device credentials are not yet supported or stored.
 
 Alternatively, configure `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `OIDC_REDIRECT_URI` in the backend environment. If any of these are set, the environment takes precedence and UI changes are blocked; remove all four to use UI-managed settings. Register the exact redirect URI with the provider; for the local Vite UI use `http://localhost:5173/api/auth/oidc/callback`. The issuer and provider endpoints must use HTTPS. The callback must use HTTPS except on loopback. The provider must advertise PKCE S256 and RS256 ID tokens and support client-secret basic authentication. Only configure providers trusted by the administrator; the server contacts the configured provider and its advertised endpoints.
 

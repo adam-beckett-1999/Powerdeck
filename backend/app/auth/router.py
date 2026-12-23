@@ -24,8 +24,8 @@ from app.database import get_db
 from app.models import AuthSession, User
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
-SESSION_COOKIE = "powerdeck_session"
-CSRF_COOKIE = "powerdeck_csrf"
+SESSION_COOKIE = "rackfuse_session"
+CSRF_COOKIE = "rackfuse_csrf"
 SESSION_DURATION = timedelta(hours=12)
 SESSION_MAX_AGE = int(SESSION_DURATION.total_seconds())
 DUMMY_PASSWORD_HASH = hash_password("invalid-login-timing-placeholder")

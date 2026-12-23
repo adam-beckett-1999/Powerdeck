@@ -2,7 +2,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 
-const allowedHosts = (process.env.POWERDECK_ALLOWED_HOSTS ?? '')
+const allowedHosts = (process.env.RACKFUSE_ALLOWED_HOSTS ?? '')
   .split(',')
   .map((host) => host.trim().toLowerCase())
   .filter(Boolean)
@@ -10,7 +10,7 @@ const allowedHosts = (process.env.POWERDECK_ALLOWED_HOSTS ?? '')
 for (const host of allowedHosts) {
   if (host.length > 253 || !host.split('.').every((label) =>
     /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
-    throw new Error('POWERDECK_ALLOWED_HOSTS must contain explicit DNS hostnames without ports')
+    throw new Error('RACKFUSE_ALLOWED_HOSTS must contain explicit DNS hostnames without ports')
   }
 }
 

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <rect width="1280" height="640" fill="#1E293B"/>
+  <g transform="translate(78 190) scale(.39)">
+    <g fill="none" stroke="#3B82F6" stroke-width="36" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M122 218h180M122 316h180M122 414h180M122 218V414c0 66 28 66 62 66M122 218V120c0-34 28-62 62-62h170"/>
+    </g>
+    <g fill="#22C55E"><circle cx="158" cy="145" r="18"/><circle cx="158" cy="268" r="18"/><circle cx="158" cy="390" r="18"/></g>
+    <path d="M326 94 180 382h142l-64 130 226-286H330z" fill="#06B6D4"/>
+  </g>
+  <text x="280" y="340" fill="#F8FAFC" font-family="Inter,Arial,sans-serif" font-size="86" font-weight="700">RackFuse</text>
+  <text x="283" y="395" fill="#94A3B8" font-family="Inter,Arial,sans-serif" font-size="34">Infrastructure power management.</text>
+  <text x="283" y="442" fill="#06B6D4" font-family="Inter,Arial,sans-serif" font-size="25">Self-hosted UPS and rack PDU management</text>
+</svg>

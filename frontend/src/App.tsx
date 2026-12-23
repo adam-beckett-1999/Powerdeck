@@ -164,7 +164,7 @@ function App() {
       setAuthStatus('ready')
     } catch {
       setStatus('error')
-      setAuthError('Unable to contact the Powerdeck API.')
+      setAuthError('Unable to contact the RackFuse API.')
     }
   }
 
@@ -220,7 +220,7 @@ function App() {
       setNewPassword('')
       await loadUsers(csrfToken)
     } catch {
-      setUserError('Unable to contact the Powerdeck API.')
+      setUserError('Unable to contact the RackFuse API.')
     }
   }
 
@@ -250,7 +250,7 @@ function App() {
       setUpdatedPassword('')
       setPasswordError('Password updated. Other active sessions have been signed out.')
     } catch {
-      setPasswordError('Unable to contact the Powerdeck API.')
+      setPasswordError('Unable to contact the RackFuse API.')
     }
   }
 
@@ -364,15 +364,15 @@ function App() {
   const filtered = filterDevices(devices, query)
 
   if (authStatus === 'loading') {
-    return <main className="auth-page"><p role="status">Loading Powerdeck…</p></main>
+    return <main className="auth-page"><p role="status">Loading RackFuse…</p></main>
   }
 
   if (authStatus === 'error') {
     return (
       <main className="auth-page">
         <section className="auth-card">
-          <div className="brand"><span className="brand-mark">P</span><strong>Powerdeck</strong></div>
-          <p role="alert">Unable to connect to the Powerdeck API. Check that the API is running.</p>
+          <div className="brand"><img className="brand-mark" src="/app-icon.svg" alt="" /><strong>RackFuse</strong></div>
+          <p role="alert">Unable to connect to the RackFuse API. Check that the API is running.</p>
           <button onClick={() => window.location.reload()}>Retry</button>
         </section>
       </main>
@@ -383,9 +383,9 @@ function App() {
     return (
       <main className="auth-page">
         <section className="auth-card">
-          <div className="brand"><span className="brand-mark">P</span><strong>Powerdeck</strong></div>
+          <div className="brand"><img className="brand-mark" src="/app-icon.svg" alt="" /><strong>RackFuse</strong></div>
           <h1>Sign in</h1>
-          <p>Use your local Powerdeck account.</p>
+          <p>Use your local RackFuse account.</p>
           <form onSubmit={handleLogin}>
             <label htmlFor="login-username">Username</label>
             <input id="login-username" autoComplete="username" required value={username}
@@ -407,7 +407,7 @@ function App() {
   return (
     <div className={`app ${dark ? 'dark' : ''} ${collapsed ? 'collapsed' : ''}`}>
       <aside className="sidebar">
-        <div className="brand"><span className="brand-mark">P</span><strong>Powerdeck</strong></div>
+        <div className="brand"><img className="brand-mark" src="/app-icon.svg" alt="" /><strong>RackFuse</strong></div>
         <button className="nav-toggle" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}>
           {collapsed ? 'Show navigation' : 'Hide navigation'}
         </button>
@@ -422,7 +422,7 @@ function App() {
       </aside>
       <main id="overview">
         <header className="topbar">
-          <span>Powerdeck / {settings ? 'Settings' : 'Overview'} · {user.username} ({user.role})</span>
+          <span>RackFuse / {settings ? 'Settings' : 'Overview'} · {user.username} ({user.role})</span>
           <div className="topbar-actions">
             <button onClick={() => setDark(!dark)}>{dark ? 'Light theme' : 'Dark theme'}</button>
             <button onClick={() => void handleLogout()}>Sign out</button>
@@ -454,7 +454,7 @@ function App() {
           </section>
           </>}
           {settings && <>
-          <div className="heading"><div><p className="eyebrow">POWERDECK</p><h1>Settings</h1><p>Manage your account and sign-in methods.</p></div></div>
+          <div className="heading"><div><p className="eyebrow">RACKFUSE</p><h1>Settings</h1><p>Manage your account and sign-in methods.</p></div></div>
           {authError && <p className="form-error" role="alert">{authError}</p>}
           {user.has_password && <section className="panel account-panel" id="security">
             <div className="panel-heading"><div><h2>Account security</h2><p>Changing your password signs out other active sessions.</p></div></div>

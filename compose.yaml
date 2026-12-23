@@ -46,7 +46,7 @@ services:
     build: ./frontend
     environment:
       API_PROXY_TARGET: http://backend:8000
-      POWERDECK_ALLOWED_HOSTS: ${POWERDECK_ALLOWED_HOSTS:-}
+      RACKFUSE_ALLOWED_HOSTS: ${RACKFUSE_ALLOWED_HOSTS:-}
     ports:
       - "127.0.0.1:5173:5173"
     volumes:
