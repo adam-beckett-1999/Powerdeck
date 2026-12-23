@@ -25,7 +25,7 @@ python -m venv .venv
 . .venv/bin/activate
 pip install -r backend/requirements-dev.txt
 cd backend
-SESSION_COOKIE_SECURE=false uvicorn app.main:app --reload
+SESSION_COOKIE_SECURE=false uvicorn app.main:app --reload --no-access-log
 ```
 
 Apply migrations and create the initial administrator before signing in:
@@ -40,16 +40,24 @@ The CLI prompts for a username and password without echoing the password. Passwo
 
 In another terminal, run `cd frontend && npm ci && npm run dev`. The Vite server proxies `/api` to `http://localhost:8000`. To use PostgreSQL locally, set `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD` before running the migration commands.
 
+## Optional OIDC sign-in
+
+Configure one trusted provider with `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `OIDC_REDIRECT_URI` in the backend environment (or local `.env` for Compose). Leave all four unset to disable OIDC. Register the exact redirect URI with the provider; for the local Vite UI use `http://localhost:5173/api/auth/oidc/callback`. The issuer and provider endpoints must use HTTPS. The callback must use HTTPS except on loopback. The provider must advertise PKCE S256 and RS256 ID tokens and support client-secret basic authentication.
+
+Sign in locally and use **Settings → OIDC sign-in** to connect an identity to an existing account. Accounts are never associated by email. A first-time unlinked OIDC sign-in creates a viewer with a generated username and no local password; it cannot administer users or disconnect its only sign-in method. The provider controls who can authenticate, so restrict access there before enabling automatic provisioning. Administrators continue to be bootstrapped locally.
+
+Authorization codes appear in the callback URL. The development server disables access logs; configure any reverse proxy and application server not to log callback query strings, cookies, tokens, or client secrets. Use HTTPS and secure cookies outside loopback, and do not expose this development environment publicly.
+
 ## Checks
 
 ```sh
 (cd backend && python -m pytest && ruff check .)
 (cd frontend && npm ci && npm run lint && npm test && npm run build)
-docker compose config
+docker compose config --quiet
 ```
 
-`docker compose config` requires the same environment variables as startup. Tests do not require hardware or PostgreSQL.
+`docker compose config --quiet` requires the same environment variables as startup. Avoid printing the resolved Compose configuration because it contains secrets. Tests do not require hardware or PostgreSQL.
 
 ## Design and plans
 
-See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), and [development conventions](AGENTS.md). Future work includes OIDC, account recovery and lifecycle management, encrypted device credentials, audited and confirmed device operations, and capability-based APC integration. No SNMP OIDs or hardware capabilities are assumed in this foundation.
+See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), and [development conventions](AGENTS.md). Future work includes account recovery and lifecycle management, encrypted device credentials, audited and confirmed device operations, and capability-based APC integration. No SNMP OIDs or hardware capabilities are assumed in this foundation.
